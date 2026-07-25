@@ -82,6 +82,7 @@ export type FinanceState = {
   goal: number;
   accounts: Account[];
   entries: FinanceEntry[];
+  budgets?: Record<string, number>;
   invoices?: Invoice[];
   updatedAt: string;
   schemaVersion?: number;
