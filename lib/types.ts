@@ -37,6 +37,19 @@ export type Account = {
   note?: string;
 };
 
+export type Card = {
+  id: string;
+  name: string;
+  brand?: "mastercard" | "visa" | "elo" | "amex" | "other";
+  lastFour?: string;
+  closingDay: number;
+  dueDay: number;
+  creditLimit?: number;
+  paymentAccountId?: string;
+  color?: string;
+  status: "active" | "inactive";
+};
+
 export type FinanceEntry = {
   id: string;
   title: string;
@@ -81,6 +94,7 @@ export type Invoice = {
 export type FinanceState = {
   goal: number;
   accounts: Account[];
+  cards?: Card[];
   entries: FinanceEntry[];
   budgets?: Record<string, number>;
   invoices?: Invoice[];

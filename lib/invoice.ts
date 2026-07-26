@@ -2,7 +2,7 @@ import type { FinanceState, FinanceEntry, InvoiceView, DataQuality } from "./typ
 
 export function buildInvoiceView(
   state: FinanceState,
-  card: "Nubank" | "Unicred",
+  card: string,
   month: string
 ): InvoiceView {
   const cardName = card;

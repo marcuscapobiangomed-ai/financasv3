@@ -1,5 +1,5 @@
 import type { FinanceRepository } from "./finance-repository";
-import type { FinanceState, FinanceEntry, Invoice } from "../types";
+import type { FinanceState, FinanceEntry, Invoice, Card } from "../types";
 import { supabase } from "../supabase";
 
 export class SupabaseFinanceRepository implements FinanceRepository {
@@ -34,7 +34,26 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       note: a.note || undefined,
     }));
 
-    // 3. Faturas
+    // 3. Cartões
+    const { data: cardsData } = await supabase
+      .from("cards")
+      .select("*")
+      .eq("user_id", this.userId);
+
+    const cards: Card[] = (cardsData || []).map((card: any) => ({
+      id: card.id,
+      name: card.name,
+      brand: card.brand || "other",
+      lastFour: card.last_four || undefined,
+      closingDay: Number(card.closing_day),
+      dueDay: Number(card.due_day),
+      creditLimit: card.credit_limit_cents == null ? undefined : Number(card.credit_limit_cents) / 100,
+      paymentAccountId: card.payment_account_id || undefined,
+      color: card.color || undefined,
+      status: card.status === "inactive" ? "inactive" : "active",
+    }));
+
+    // 4. Faturas
     const { data: invoicesData } = await supabase
       .from("invoices")
       .select("*")
@@ -74,7 +93,8 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       origin: t.origin as any,
       dataQuality: t.data_quality as any,
       isOfficial: t.is_official,
-      note: t.note || undefined,
+      note: t.notes || undefined,
+      purchaseDate: t.purchase_date || undefined,
       invoiceMonth: t.invoice_month || undefined,
       invoiceId: t.invoice_id || undefined,
       transactionType: t.transaction_type as any || undefined,
@@ -84,10 +104,26 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       installment: t.installment || undefined,
     }));
 
+    const effectiveCards = cards.length > 0 ? cards : Array.from(new Set([
+      ...invoices.map((invoice) => invoice.cardId),
+      ...entries
+        .filter((entry) => entry.account && (entry.invoiceMonth || entry.installment || entry.transactionType === "invoice_payment"))
+        .map((entry) => entry.account!),
+    ])).map((name, index): Card => ({
+      id: `legacy-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      name,
+      brand: "other",
+      closingDay: 1,
+      dueDay: name.toLowerCase() === "unicred" ? 11 : 10,
+      color: index % 2 === 0 ? "#7c3aed" : "#0891b2",
+      status: "active",
+    }));
+
     return {
       schemaVersion: 4,
       goal,
       accounts,
+      cards: effectiveCards,
       entries,
       invoices,
       updatedAt: new Date().toISOString(),
@@ -125,7 +161,48 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       check(accErr, "accounts.upsert");
     }
 
-    // 3. Faturas
+    // 3. Cartões
+    if (state.cards) {
+      if (state.cards.length > 0) {
+        const { error: cardsErr } = await supabase.from("cards").upsert(
+          state.cards.map((card) => ({
+            id: card.id,
+            user_id: this.userId,
+            name: card.name,
+            brand: card.brand || "other",
+            last_four: card.lastFour || null,
+            closing_day: card.closingDay,
+            due_day: card.dueDay,
+            credit_limit_cents: card.creditLimit == null ? null : Math.round(card.creditLimit * 100),
+            payment_account_id: card.paymentAccountId || null,
+            color: card.color || null,
+            status: card.status,
+            updated_at: now,
+          }))
+        );
+        check(cardsErr, "cards.upsert");
+      }
+
+      const { data: remoteCards, error: cardsListErr } = await supabase
+        .from("cards")
+        .select("id")
+        .eq("user_id", this.userId);
+      check(cardsListErr, "cards.select(ids)");
+      const activeCardIds = new Set(state.cards.map((card) => card.id));
+      const removedCardIds = (remoteCards || [])
+        .map((card: { id: string }) => card.id)
+        .filter((id: string) => !activeCardIds.has(id));
+      if (removedCardIds.length > 0) {
+        const { error: cardsDeleteErr } = await supabase
+          .from("cards")
+          .delete()
+          .eq("user_id", this.userId)
+          .in("id", removedCardIds);
+        check(cardsDeleteErr, "cards.delete removidos");
+      }
+    }
+
+    // 4. Faturas
     if (state.invoices && state.invoices.length > 0) {
       const { error: invErr } = await supabase.from("invoices").upsert(
         state.invoices.map((i) => ({
@@ -146,7 +223,7 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       check(invErr, "invoices.upsert");
     }
 
-    // 4. Lançamentos em lotes de 100
+    // 5. Lançamentos em lotes de 100
     if (state.entries.length > 0) {
       const BATCH = 100;
       const rows = state.entries.map((e) => ({
@@ -164,7 +241,8 @@ export class SupabaseFinanceRepository implements FinanceRepository {
         origin: e.origin,
         data_quality: e.dataQuality || "high",
         is_official: e.isOfficial,
-        note: e.note || null,
+        notes: e.note || null,
+        purchase_date: e.purchaseDate || null,
         invoice_month: e.invoiceMonth || null,
         invoice_id: e.invoiceId || null,
         transaction_type: e.transactionType || null,

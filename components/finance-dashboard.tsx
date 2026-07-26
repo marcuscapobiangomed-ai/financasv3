@@ -47,7 +47,7 @@ import {
 import { initialFinanceState } from "@/lib/seed";
 import { brl, commitmentsByMonth, formatDate, getSummary, monthSeries, spendingByCategory, isEntryInPeriod, monthLabel, getSafeToSpend, getRecommendations, getGoalScenarios, getFinancialHealth } from "@/lib/finance";
 import { buildInvoiceView } from "@/lib/invoice";
-import type { FinanceEntry, FinanceState, ViewKey, DataQuality, EntryStatus, InstallmentEditScope } from "@/lib/types";
+import type { FinanceEntry, FinanceState, ViewKey, DataQuality, EntryStatus, InstallmentEditScope, Card } from "@/lib/types";
 import type { Recommendation } from "@/lib/finance";
 import { PanelSkeleton, StatCardSkeleton, TableSkeleton, HeroSkeleton } from "@/components/skeleton";
 import { logger, type LogCategory, type LogLevel } from "@/lib/logger";
@@ -746,7 +746,7 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
             />
           )}
           {view === "receivables" && <Receivables entries={entriesFiltered.filter((entry) => entry.kind === "income")} state={state} selectedPeriod={selectedPeriod} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} onAddEntry={() => setEntryModalOpen(true)} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} />}
-          {view === "cards" && <CardsPage commitments={commitments} state={state} selectedPeriod={selectedPeriod} />}
+          {view === "cards" && <CardsPage commitments={commitments} state={state} setState={setState} selectedPeriod={selectedPeriod} />}
           {view === "spending" && <SpendingPage settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} state={state} setState={setState} selectedPeriod={selectedPeriod} />}
           {view === "goal" && <GoalPage state={state} summary={summary} goalGap={goalGap} cashflow={cashflow} setState={setState} today={todayStr} />}
           {view === "imports" && (
@@ -1514,8 +1514,44 @@ function Receivables({ entries, state, selectedPeriod, settleEntry, removeEntry,
   );
 }
 
-function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<{ month: string; value: number }>; state: FinanceState; selectedPeriod: string }) {
+function getStateCards(state: FinanceState): Card[] {
+  if (state.cards) return state.cards;
+  const names = new Set<string>();
+  state.invoices?.forEach((invoice) => names.add(invoice.cardId));
+  state.entries
+    .filter((entry) => entry.account && (entry.invoiceMonth || entry.installment || entry.transactionType === "invoice_payment"))
+    .forEach((entry) => names.add(entry.account!));
+  return Array.from(names).map((name, index) => ({
+    id: `legacy-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    name,
+    closingDay: 1,
+    dueDay: name.toLowerCase() === "unicred" ? 11 : 10,
+    color: index % 2 === 0 ? "#7c3aed" : "#0891b2",
+    status: "active" as const,
+  }));
+}
+
+function CardsPage({ commitments, state, setState, selectedPeriod }: {
+  commitments: Array<{ month: string; value: number }>;
+  state: FinanceState;
+  setState: React.Dispatch<React.SetStateAction<FinanceState>>;
+  selectedPeriod: string;
+}) {
   const [showFutureBreakdown, setShowFutureBreakdown] = useState(false);
+  const [editingCard, setEditingCard] = useState<Card | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+  const cards = getStateCards(state);
+  const activeCards = cards.filter((card) => card.status === "active");
+  const cardViews = activeCards.map((card) => ({
+    card,
+    invoice: buildInvoiceView(state, card.name, selectedPeriod),
+    payment: state.entries.find(
+      (entry) =>
+        entry.transactionType === "invoice_payment" &&
+        (entry.account?.toLowerCase() === card.name.toLowerCase() ||
+          entry.title.toLowerCase().includes(card.name.toLowerCase()))
+    ),
+  }));
   const installments = state.entries
     .filter((entry) => entry.kind === "expense" && entry.installment && entry.status !== "realizado")
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
@@ -1527,46 +1563,76 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
     .filter((entry) => entry.kind === "expense" && entry.paidBy !== "father" && entry.status !== "realizado" && (entry.invoiceMonth || entry.dueDate.slice(0, 7)) === nextMonthPeriod)
     .reduce((sum, entry) => sum + entry.amount, 0);
 
-  const unicredView = buildInvoiceView(state, "Unicred", selectedPeriod);
-  const nubankView = buildInvoiceView(state, "Nubank", selectedPeriod);
+  const cardsOpen = cardViews.reduce((sum, item) => sum + item.invoice.identifiedSubtotal, 0);
+  const importedCount = cardViews.filter((item) => item.invoice.entries.length > 0).length;
 
-  const unicredPayment = state.entries.find((e) => e.transactionType === "invoice_payment" && e.account?.toLowerCase() === "unicred");
-  const nubankPayment = state.entries.find((e) => e.transactionType === "invoice_payment" && e.account?.toLowerCase() === "nubank");
+  function saveCard(card: Card) {
+    setState((current) => {
+      const currentCards = getStateCards(current);
+      const exists = currentCards.some((item) => item.id === card.id);
+      return {
+        ...current,
+        cards: exists
+          ? currentCards.map((item) => item.id === card.id ? card : item)
+          : [...currentCards, card],
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    setCardModalOpen(false);
+    setEditingCard(null);
+  }
 
-  const cardsOpen = unicredView.identifiedSubtotal + nubankView.identifiedSubtotal;
-
-  const importedCount = Number(unicredView.entries.length > 0) + Number(nubankView.entries.length > 0);
-
-  const unicredStatusLabel = unicredView.status === "paid" ? "Paga" : unicredView.status === "closed" ? "Fechada" : unicredView.status === "partial" ? "Parcial" : "Aberta";
-  const nubankStatusLabel = nubankView.status === "paid" ? "Paga" : nubankView.status === "closed" ? "Fechada" : nubankView.status === "partial" ? "Parcial" : "Aberta";
+  function removeCard(card: Card) {
+    const linkedEntries = state.entries.filter((entry) => entry.account?.toLowerCase() === card.name.toLowerCase()).length;
+    const message = linkedEntries
+      ? `Remover ${card.name}? ${linkedEntries} lançamento(s) histórico(s) continuarão preservados.`
+      : `Remover o cartão ${card.name}?`;
+    if (!window.confirm(message)) return;
+    setState((current) => ({
+      ...current,
+      cards: getStateCards(current).filter((item) => item.id !== card.id),
+      updatedAt: new Date().toISOString(),
+    }));
+  }
 
   return (
     <>
       <section className="decision-hero flex-col" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "16px", padding: "28px 32px" }}>
-        <span className="eyebrow"><CreditCard size={16} /> Compromissos atuais e futuros</span>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: "16px", flexWrap: "wrap" }}>
+          <span className="eyebrow"><CreditCard size={16} /> Compromissos atuais e futuros</span>
+          <button className="primary-button compact" onClick={() => { setEditingCard(null); setCardModalOpen(true); }}><Plus size={16} />Adicionar cartão</button>
+        </div>
         <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center", flexWrap: "wrap", gap: "20px" }}>
           <div style={{ flex: 1, minWidth: "280px" }}>
             <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto está identificado nas faturas de {monthLabel(selectedPeriod)}?</h2>
             <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(cardsOpen)}</strong>
             <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>
-              Subtotal identificado nos prints — {monthLabel(selectedPeriod)}.
-              {unicredView.officialTotal ? ` Unicred total oficial: ${brl.format(unicredView.officialTotal)}.` : " Unicred: total oficial aguardando documento."}
-              {nubankView.officialTotal ? ` Nubank total oficial: ${brl.format(nubankView.officialTotal)}.` : " Nubank: total oficial aguardando documento."}
+              Subtotal identificado em {activeCards.length} cartão(ões) ativo(s) — {monthLabel(selectedPeriod)}.
             </p>
-            {unicredPayment && (
-              <p style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
-                Pagamento Unicred recebido: {brl.format(unicredPayment.amount)} (não contabilizado como gasto)
+            {cardViews.filter((item) => item.payment).map(({ card, payment }) => (
+              <p key={card.id} style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
+                Pagamento {card.name} recebido: {brl.format(payment!.amount)} (não contabilizado como gasto)
               </p>
-            )}
-            {nubankPayment && (
-              <p style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
-                Pagamento Nubank recebido: {brl.format(nubankPayment.amount)} (não contabilizado como gasto)
-              </p>
-            )}
+            ))}
           </div>
           <div className="card-stack" style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-            <div className="credit-card nubank" style={{ padding: "8px 16px", borderRadius: "var(--r-md)", background: "#1a1324", border: "1px solid rgba(130,76,246,0.2)" }}><small style={{ color: "rgba(130,76,246,0.8)", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>Nubank</small><strong style={{ display: "block", fontSize: "16px", margin: "2px 0" }}>{brl.format(nubankView.identifiedSubtotal)}</strong><span style={{ fontSize: "10px", color: "var(--muted)" }}>{nubankStatusLabel} · {nubankView.entries.length} lançamentos{nubankView.officialTotal ? ` · oficial ${brl.format(nubankView.officialTotal)}` : ""}</span></div>
-            <div className="credit-card unicred" style={{ padding: "8px 16px", borderRadius: "var(--r-md)", background: "#0c181a", border: "1px solid rgba(0,180,216,0.2)" }}><small style={{ color: "rgba(0,180,216,0.8)", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>Unicred</small><strong style={{ display: "block", fontSize: "16px", margin: "2px 0" }}>{brl.format(unicredView.identifiedSubtotal)}</strong><span style={{ fontSize: "10px", color: "var(--muted)" }}>{unicredStatusLabel} · {unicredView.entries.length} lançamentos{unicredView.officialTotal ? ` · oficial ${brl.format(unicredView.officialTotal)}` : ""}</span></div>
+            {cardViews.map(({ card, invoice }) => {
+              const statusLabel = invoice.status === "paid" ? "Paga" : invoice.status === "closed" ? "Fechada" : invoice.status === "partial" ? "Parcial" : "Aberta";
+              return (
+                <div className="credit-card" key={card.id} style={{ padding: "12px 16px", minWidth: "210px", borderRadius: "var(--r-md)", background: `${card.color || "#7c3aed"}18`, border: `1px solid ${card.color || "#7c3aed"}55` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
+                    <small style={{ color: card.color || "#a78bfa", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>{card.name}{card.lastFour ? ` •••• ${card.lastFour}` : ""}</small>
+                    <span style={{ display: "flex", gap: "4px" }}>
+                      <button className="icon-button" aria-label={`Editar ${card.name}`} onClick={() => { setEditingCard(card); setCardModalOpen(true); }}><Pencil size={13}/></button>
+                      <button className="icon-button danger-icon" aria-label={`Remover ${card.name}`} onClick={() => removeCard(card)}><Trash2 size={13}/></button>
+                    </span>
+                  </div>
+                  <strong style={{ display: "block", fontSize: "17px", margin: "5px 0" }}>{brl.format(invoice.identifiedSubtotal)}</strong>
+                  <span style={{ fontSize: "10px", color: "var(--muted)" }}>{statusLabel} · {invoice.entries.length} lançamentos{invoice.officialTotal ? ` · oficial ${brl.format(invoice.officialTotal)}` : ""}</span>
+                </div>
+              );
+            })}
+            {activeCards.length === 0 && <EmptyState title="Nenhum cartão cadastrado" description="Adicione seu primeiro cartão para acompanhar faturas e limites." />}
           </div>
         </div>
       </section>
@@ -1590,11 +1656,11 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
         />
         <StatCard
           title="Cartões identificados"
-          value={`${importedCount} de 2`}
-          subtitle={unicredView.identifiedSubtotal > 0 && nubankView.identifiedSubtotal > 0 ? "Unicred e Nubank encontrados" : "há cartão sem lançamentos"}
+          value={`${importedCount} de ${activeCards.length}`}
+          subtitle={activeCards.length > 0 && importedCount === activeCards.length ? "todos possuem lançamentos" : "há cartão sem lançamentos"}
           icon={FileSpreadsheet}
-          tone={importedCount < 2 ? "warning" : "positive"}
-          tooltip="Faturas do Nubank e Unicred com lançamentos identificados no sistema."
+          tone={importedCount < activeCards.length ? "warning" : "positive"}
+          tooltip="Cartões cadastrados com lançamentos identificados no sistema."
         />
       </section>
       <section className="dashboard-grid dashboard-grid-primary">
@@ -1609,6 +1675,15 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
             : <div className="compact-list">{installments.slice(0, 10).map((entry) => <div key={entry.id}><span><strong>{entry.title}</strong><small>{formatDate(entry.dueDate)} · {entry.installment} · {entry.account || "Conta não informada"}</small></span><b>{brl.format(entry.amount)}</b></div>)}</div>}
         </article>
       </section>
+
+      {cardModalOpen && (
+        <CardModal
+          card={editingCard}
+          accounts={state.accounts}
+          onClose={() => { setCardModalOpen(false); setEditingCard(null); }}
+          onSave={saveCard}
+        />
+      )}
 
       {showFutureBreakdown && (
         <div className="modal-backdrop" style={{ zIndex: 1000 }} onClick={() => setShowFutureBreakdown(false)}>
@@ -1647,6 +1722,55 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
         </div>
       )}
     </>
+  );
+}
+
+function CardModal({ card, accounts, onClose, onSave }: {
+  card: Card | null;
+  accounts: FinanceState["accounts"];
+  onClose: () => void;
+  onSave: (card: Card) => void;
+}) {
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const lastFour = String(form.get("lastFour") || "").replace(/\D/g, "").slice(-4);
+    const creditLimitValue = String(form.get("creditLimit") || "").replace(",", ".");
+    onSave({
+      id: card?.id || `card-${crypto.randomUUID()}`,
+      name: sanitizeString(String(form.get("name") || "")).slice(0, 60),
+      brand: String(form.get("brand") || "other") as Card["brand"],
+      lastFour: lastFour || undefined,
+      closingDay: Math.min(31, Math.max(1, Number(form.get("closingDay") || 1))),
+      dueDay: Math.min(31, Math.max(1, Number(form.get("dueDay") || 10))),
+      creditLimit: creditLimitValue ? Math.max(0, Number(creditLimitValue)) : undefined,
+      paymentAccountId: String(form.get("paymentAccountId") || "") || undefined,
+      color: String(form.get("color") || "#7c3aed"),
+      status: String(form.get("status") || "active") as Card["status"],
+    });
+  }
+
+  return (
+    <div className="modal-backdrop" style={{ zIndex: 1100 }} onClick={onClose}>
+      <div className="modal-content" style={{ maxWidth: "560px", width: "92%", padding: "24px" }} onClick={(event) => event.stopPropagation()}>
+        <div className="panel-heading">
+          <div><span>Cartão</span><h3>{card ? "Editar cartão" : "Adicionar cartão"}</h3></div>
+          <button className="icon-button" aria-label="Fechar" onClick={onClose}><X size={18}/></button>
+        </div>
+        <form onSubmit={submit} className="card-form-grid">
+          <label className="form-field card-form-wide"><span>Nome do cartão</span><input name="name" required maxLength={60} defaultValue={card?.name || ""} placeholder="Ex.: Nubank" /></label>
+          <label className="form-field"><span>Bandeira</span><select name="brand" defaultValue={card?.brand || "other"}><option value="mastercard">Mastercard</option><option value="visa">Visa</option><option value="elo">Elo</option><option value="amex">American Express</option><option value="other">Outra</option></select></label>
+          <label className="form-field"><span>Últimos 4 dígitos</span><input name="lastFour" inputMode="numeric" pattern="\d{4}" maxLength={4} defaultValue={card?.lastFour || ""} placeholder="1234" /></label>
+          <label className="form-field"><span>Dia do fechamento</span><input name="closingDay" type="number" min={1} max={31} required defaultValue={card?.closingDay || 1} /></label>
+          <label className="form-field"><span>Dia do vencimento</span><input name="dueDay" type="number" min={1} max={31} required defaultValue={card?.dueDay || 10} /></label>
+          <label className="form-field"><span>Limite</span><input name="creditLimit" type="number" min={0} step="0.01" defaultValue={card?.creditLimit ?? ""} placeholder="0,00" /></label>
+          <label className="form-field"><span>Conta de pagamento</span><select name="paymentAccountId" defaultValue={card?.paymentAccountId || ""}><option value="">Não vinculada</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+          <label className="form-field"><span>Cor</span><input name="color" type="color" defaultValue={card?.color || "#7c3aed"} /></label>
+          <label className="form-field"><span>Status</span><select name="status" defaultValue={card?.status || "active"}><option value="active">Ativo</option><option value="inactive">Inativo</option></select></label>
+          <div className="card-form-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancelar</button><button type="submit" className="primary-button"><Save size={16}/>{card ? "Salvar alterações" : "Adicionar cartão"}</button></div>
+        </form>
+      </div>
+    </div>
   );
 }
 
