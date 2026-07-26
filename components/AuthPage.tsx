@@ -8,12 +8,24 @@ export function AuthPage({ onAuthSuccess }: { onAuthSuccess: () => void }) {
   const [isSignUp, setIsSignUp] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+
+  function friendlyAuthError(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/invalid login credentials/i.test(message)) return "E-mail ou senha incorretos.";
+    if (/user already registered/i.test(message)) return "Este e-mail já possui uma conta. Faça login.";
+    if (/password should be at least/i.test(message)) return "A senha deve ter pelo menos 6 caracteres.";
+    if (/email rate limit exceeded/i.test(message)) return "Muitas tentativas de cadastro. Aguarde alguns minutos.";
+    if (/failed to fetch|network/i.test(message)) return "Não foi possível conectar à nuvem. Verifique sua internet e tente novamente.";
+    return message || "Ocorreu um erro inesperado.";
+  }
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setNotice(null);
 
     try {
       if (isSignUp) {
@@ -22,7 +34,7 @@ export function AuthPage({ onAuthSuccess }: { onAuthSuccess: () => void }) {
           password,
         });
         if (error) throw error;
-        setError("Cadastro realizado com sucesso! Verifique seu e-mail ou faça login.");
+        setNotice("Cadastro realizado. Verifique seu e-mail para confirmar a conta e depois faça login.");
         setIsSignUp(false);
       } else {
         const { error } = await supabase.auth.signInWithPassword({
@@ -32,8 +44,8 @@ export function AuthPage({ onAuthSuccess }: { onAuthSuccess: () => void }) {
         if (error) throw error;
         onAuthSuccess();
       }
-    } catch (err: any) {
-      setError(err.message || "Ocorreu um erro inesperado.");
+    } catch (err: unknown) {
+      setError(friendlyAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -49,10 +61,10 @@ export function AuthPage({ onAuthSuccess }: { onAuthSuccess: () => void }) {
           </p>
         </header>
 
-        {error && (
+        {(error || notice) && (
           <div style={{ background: "rgba(255,122,24,0.08)", border: "1px solid var(--border)", borderRadius: "var(--r-sm)", padding: "12px", display: "flex", gap: "10px", alignItems: "center", marginBottom: "20px", fontSize: "12px", color: "var(--text)" }}>
             <AlertCircle size={16} style={{ color: "#ff7a18", flexShrink: 0 }} />
-            <span>{error}</span>
+            <span>{error || notice}</span>
           </div>
         )}
 
@@ -109,6 +121,7 @@ export function AuthPage({ onAuthSuccess }: { onAuthSuccess: () => void }) {
             onClick={() => {
               setIsSignUp(!isSignUp);
               setError(null);
+              setNotice(null);
             }}
           >
             {isSignUp ? "Já possui conta? Faça Login" : "Criar uma nova conta segura"}

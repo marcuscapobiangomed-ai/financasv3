@@ -36,6 +36,28 @@ export function validateFile(file: File): ValidationResult {
   return { valid: true };
 }
 
+export async function validateFileSignature(file: File): Promise<ValidationResult> {
+  const ext = file.name.split(".").pop()?.toLowerCase();
+  const bytes = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+  const startsWith = (...signature: number[]) =>
+    signature.every((byte, index) => bytes[index] === byte);
+
+  if (ext === "pdf" && !startsWith(0x25, 0x50, 0x44, 0x46, 0x2d)) {
+    return { valid: false, error: "O arquivo possui extensão PDF, mas seu conteúdo não é um PDF válido." };
+  }
+  if (ext === "png" && !startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) {
+    return { valid: false, error: "O arquivo possui extensão PNG, mas sua assinatura é inválida." };
+  }
+  if ((ext === "jpg" || ext === "jpeg") && !startsWith(0xff, 0xd8, 0xff)) {
+    return { valid: false, error: "O arquivo possui extensão JPEG, mas sua assinatura é inválida." };
+  }
+  if (ext === "csv" && bytes.some((byte) => byte === 0)) {
+    return { valid: false, error: "O CSV parece ser um arquivo binário ou está corrompido." };
+  }
+
+  return { valid: true };
+}
+
 export function sanitizeString(input: string): string {
   return input
     .replace(/[<>]/g, "")

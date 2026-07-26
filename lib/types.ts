@@ -37,6 +37,19 @@ export type Account = {
   note?: string;
 };
 
+export type Card = {
+  id: string;
+  name: string;
+  brand?: "mastercard" | "visa" | "elo" | "amex" | "other";
+  lastFour?: string;
+  closingDay: number;
+  dueDay: number;
+  creditLimit?: number;
+  paymentAccountId?: string;
+  color?: string;
+  status: "active" | "inactive";
+};
+
 export type FinanceEntry = {
   id: string;
   title: string;
@@ -47,6 +60,8 @@ export type FinanceEntry = {
   category: string;
   source?: string;
   account?: string;
+  /** Stable card reference when the entry came from a credit-card invoice. */
+  cardId?: string;
   paidBy?: PaidBy;
   recurring?: boolean;
   installment?: string;
@@ -68,6 +83,8 @@ export type FinanceEntry = {
 export type Invoice = {
   id: string;
   cardId: string;
+  /** Stable card entity reference; cardId remains the display name for legacy data. */
+  cardRefId?: string;
   referenceMonth: string;
   closingDate: string;
   dueDate: string;
@@ -81,7 +98,9 @@ export type Invoice = {
 export type FinanceState = {
   goal: number;
   accounts: Account[];
+  cards?: Card[];
   entries: FinanceEntry[];
+  budgets?: Record<string, number>;
   invoices?: Invoice[];
   updatedAt: string;
   schemaVersion?: number;

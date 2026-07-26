@@ -1,6 +1,7 @@
 .next/
 node_modules/
 .playwright-cli/
+output/playwright/
 
 .vercel
 

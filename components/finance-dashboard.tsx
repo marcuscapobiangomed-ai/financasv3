@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import dynamic from "next/dynamic";
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowDownRight,
@@ -45,15 +45,15 @@ import {
   X,
 } from "lucide-react";
 import { initialFinanceState } from "@/lib/seed";
-import { brl, commitmentsByMonth, formatDate, getSummary, monthSeries, parseCsv, spendingByCategory, isEntryInPeriod, monthLabel, getSafeToSpend, getRecommendations, getGoalScenarios, getFinancialHealth } from "@/lib/finance";
+import { brl, commitmentsByMonth, formatDate, getSummary, monthSeries, spendingByCategory, isEntryInPeriod, monthLabel, getSafeToSpend, getRecommendations, getGoalScenarios, getFinancialHealth } from "@/lib/finance";
 import { buildInvoiceView } from "@/lib/invoice";
-import type { FinanceEntry, FinanceState, ViewKey, DataQuality, EntryStatus, InstallmentEditScope } from "@/lib/types";
+import type { FinanceEntry, FinanceState, ViewKey, DataQuality, EntryStatus, InstallmentEditScope, Card } from "@/lib/types";
 import type { Recommendation } from "@/lib/finance";
 import { PanelSkeleton, StatCardSkeleton, TableSkeleton, HeroSkeleton } from "@/components/skeleton";
 import { logger, type LogCategory, type LogLevel } from "@/lib/logger";
-import { validateFile, sanitizeString, checkRateLimit, RATE_LIMIT } from "@/lib/security";
+import { sanitizeString, checkRateLimit, RATE_LIMIT } from "@/lib/security";
 import { exportCSV, exportJSON, exportFullBackup, createBackup, loadBackupList, restoreFromBackup, importFromJSON, type BackupMeta } from "@/lib/backup";
-import { saveFormDraft, loadFormDraft, clearFormDraft, saveImportChunk, loadImportChunk, clearImportChunk, isOnline, getConnectionStatus, type ConnectionStatus } from "@/lib/fault-tolerance";
+import { saveFormDraft, loadFormDraft, clearFormDraft, loadImportChunk, clearImportChunk, isOnline, getConnectionStatus, type ConnectionStatus } from "@/lib/fault-tolerance";
 import { analytics } from "@/lib/analytics";
 import { getMonthClose, saveChecklist, closeMonth, reopenMonth, type MonthClose } from "@/lib/closing";
 import { recordAudit, getAuditTrail, getAuditStats, getAllAuditEntries, type AuditEntry } from "@/lib/audit";
@@ -67,6 +67,7 @@ import { AllEntries } from "@/components/AllEntries";
 import { financeCommandService } from "@/lib/storage/finance-command-service";
 import { CalculationMemoryModal } from "@/components/CalculationMemoryModal";
 import { CalculationAudit } from "@/components/CalculationAudit";
+import { ImportWorkspace } from "@/components/ImportWorkspace";
 import { supabase } from "@/lib/supabase";
 import { SupabaseFinanceRepository } from "@/lib/storage/supabase-repository";
 import { LocalStorageRepository } from "@/lib/storage/local-storage-repository";
@@ -228,7 +229,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [importPreview, setImportPreview] = useState<Array<Partial<FinanceEntry>>>([]);
-  const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState("");
   const [todayStr, setTodayStr] = useState("2026-07-19");
   const [editingEntry, setEditingEntry] = useState<FinanceEntry | null>(null);
@@ -485,7 +485,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
     if (!window.confirm("Restaurar todos os dados iniciais? As alterações feitas neste navegador serão apagadas.")) return;
     setState(initialFinanceState);
     setImportPreview([]);
-    setUploadedFiles([]);
   }
 
   function settleEntry(entry: FinanceEntry) {
@@ -559,29 +558,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
     }
   }
 
-  async function handleFile(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...(event.target.files ?? [])];
-    if (!files.length) return;
-    if (!checkRateLimit("import", RATE_LIMIT.maxImportsPerMinute)) {
-      pushToast("Muitas importações em sequência. Aguarde um minuto.", "danger");
-      return;
-    }
-    for (const file of files) {
-      const validation = validateFile(file);
-      if (!validation.valid) { pushToast(validation.error!, "danger"); continue; }
-    }
-    setUploadedFiles((current) => [...files.map((file) => file.name), ...current]);
-    const csv = files.find((file) => file.name.toLowerCase().endsWith(".csv"));
-    if (csv) {
-      const text = await csv.text();
-      const preview = parseCsv(text);
-      setImportPreview(preview);
-      saveImportChunk(preview);
-      logger.info("import", "CSV parsed for review", { rows: preview.length, file: csv.name });
-    }
-    event.target.value = "";
-  }
-
   function confirmImport() {
     if (!checkRateLimit("import_confirm", RATE_LIMIT.maxImportsPerMinute)) {
       pushToast("Aguarde um momento antes de confirmar outra importação.", "danger");
@@ -599,10 +575,17 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
         account: sanitizeString(entry.account ?? "Importado"),
         paidBy: entry.paidBy ?? "me",
         source: entry.source ? sanitizeString(entry.source) : undefined,
-        note: "Importado via CSV; revisar contra a fonte",
-        dataQuality: "completo" as DataQuality,
-        isOfficial: true,
-        origin: "csv" as const,
+        note: entry.note || "Importado de arquivo; revisar contra a fonte",
+        purchaseDate: entry.purchaseDate,
+        invoiceMonth: entry.invoiceMonth,
+        invoiceId: entry.invoiceId,
+        transactionType: entry.transactionType,
+        installment: entry.installment,
+        installmentNumber: entry.installmentNumber,
+        installmentTotal: entry.installmentTotal,
+        dataQuality: entry.dataQuality ?? "parcial" as DataQuality,
+        isOfficial: entry.isOfficial ?? true,
+        origin: entry.origin ?? "csv",
       };
     });
     if (entries.length > RATE_LIMIT.maxEntriesPerImport) {
@@ -762,18 +745,17 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
               onNavigateCards={() => setView("cards")}
             />
           )}
-          {view === "receivables" && <Receivables entries={entriesFiltered.filter((entry) => entry.kind === "income")} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} onAddEntry={() => setEntryModalOpen(true)} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} />}
-          {view === "cards" && <CardsPage commitments={commitments} state={state} selectedPeriod={selectedPeriod} />}
-          {view === "spending" && <SpendingPage entries={entriesFiltered.filter((entry) => entry.kind === "expense")} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} state={state} selectedPeriod={selectedPeriod} />}
+          {view === "receivables" && <Receivables entries={entriesFiltered.filter((entry) => entry.kind === "income")} state={state} selectedPeriod={selectedPeriod} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} onAddEntry={() => setEntryModalOpen(true)} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} />}
+          {view === "cards" && <CardsPage commitments={commitments} state={state} setState={setState} selectedPeriod={selectedPeriod} />}
+          {view === "spending" && <SpendingPage settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} state={state} setState={setState} selectedPeriod={selectedPeriod} />}
           {view === "goal" && <GoalPage state={state} summary={summary} goalGap={goalGap} cashflow={cashflow} setState={setState} today={todayStr} />}
           {view === "imports" && (
-            <ImportPage
-              uploadedFiles={uploadedFiles}
+            <ImportWorkspace
               importPreview={importPreview}
               setImportPreview={setImportPreview}
-              handleFile={handleFile}
               confirmImport={confirmImport}
               today={todayStr}
+              onToast={pushToast}
             />
           )}
           {view === "tools" && <ToolsPage state={state} setState={setState} pushToast={pushToast} onRestoreModal={() => setRestoreModalOpen(true)} />}
@@ -1081,6 +1063,10 @@ function Overview({
   const hasNubankData = nubankView.identifiedSubtotal > 0;
   const incomplete = !(hasUnicredData && hasNubankData);
   const pendingCards = [!hasNubankData && "Nubank", !hasUnicredData && "Unicred"].filter(Boolean).join(" e ");
+  const operationalCash = state.accounts.filter((account) => account.available).reduce((sum, account) => sum + account.balance, 0);
+  const reserveBalance = state.accounts.filter((account) => !account.available).reduce((sum, account) => sum + account.balance, 0);
+  const projectedCashAtPeriodEnd = operationalCash + openIncome - openExpenses;
+  const cashVariation = openIncome - openExpenses;
   return (
     <>
       <section className="decision-hero flex-col" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "16px", padding: "28px 32px" }}>
@@ -1136,6 +1122,38 @@ function Overview({
           tone={projectedBalance >= 0 ? "positive" : "warning"}
           tooltip="Diferença entre todas as entradas e saídas cadastradas para o período."
         />
+        <StatCard
+          title="Caixa operacional"
+          value={brl.format(operationalCash)}
+          subtitle="disponível agora"
+          icon={WalletCards}
+          tooltip="Soma dos saldos de contas marcadas como disponíveis para uso imediato."
+        />
+        <StatCard
+          title="Reserva"
+          value={brl.format(reserveBalance)}
+          subtitle="patrimônio protegido"
+          icon={ShieldCheck}
+          tooltip="Soma das contas marcadas como reserva e não consideradas no caixa operacional."
+        />
+      </section>
+
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "1.4fr 1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Ponte de caixa</span><h3>Como o período afeta seu saldo atual</h3></div><CircleDollarSign size={20} /></div>
+          <div style={{ padding: "16px", display: "grid", gap: "8px" }}>
+            <div className="cash-bridge-row"><span>Caixa operacional agora</span><strong>{brl.format(operationalCash)}</strong></div>
+            <div className="cash-bridge-row positive"><span>(+) Entradas ainda esperadas</span><strong>{brl.format(openIncome)}</strong></div>
+            <div className="cash-bridge-row negative"><span>(−) Despesas ainda em aberto</span><strong>{brl.format(openExpenses)}</strong></div>
+            <div className="cash-bridge-result"><span>Saldo projetado ao fim do período</span><strong style={{ color: projectedCashAtPeriodEnd >= 0 ? "var(--success)" : "var(--danger)" }}>{brl.format(projectedCashAtPeriodEnd)}</strong></div>
+          </div>
+          <p className="panel-explainer">Variação esperada do caixa: <strong style={{ color: cashVariation >= 0 ? "var(--success)" : "var(--danger)" }}>{cashVariation >= 0 ? "+" : ""}{brl.format(cashVariation)}</strong>. Faturas futuras fora do período são analisadas em Cartões.</p>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Conciliação rápida</span><h3>Onde está o dinheiro?</h3></div><Database size={20} /></div>
+          <div className="rank-list">{state.accounts.map((account) => <div key={account.id}><span>{account.name}<small style={{ display: "block", color: "var(--muted)", marginTop: "2px" }}>{account.available ? "caixa operacional" : "reserva"}</small></span><strong>{brl.format(account.balance)}</strong></div>)}</div>
+          <p className="panel-explainer">Confira esses saldos contra o banco antes de fechar o mês. A conciliação detalhada deve ser o próximo passo do módulo de contas.</p>
+        </article>
       </section>
 
       <section className="dashboard-grid dashboard-grid-primary">
@@ -1263,8 +1281,10 @@ function Overview({
   );
 }
 
-function Receivables({ entries, settleEntry, removeEntry, onEdit, today, onAddEntry, updateEntry, setHistoryModalEntry }: {
+function Receivables({ entries, state, selectedPeriod, settleEntry, removeEntry, onEdit, today, onAddEntry, updateEntry, setHistoryModalEntry }: {
   entries: FinanceEntry[];
+  state: FinanceState;
+  selectedPeriod: string;
   settleEntry: (entry: FinanceEntry) => void;
   removeEntry: (id: string) => void;
   onEdit: (entry: FinanceEntry) => void;
@@ -1273,36 +1293,98 @@ function Receivables({ entries, settleEntry, removeEntry, onEdit, today, onAddEn
   updateEntry?: (id: string, updated: Omit<FinanceEntry, "id">) => void;
   setHistoryModalEntry?: (entry: FinanceEntry) => void;
 }) {
+  const [statusFilter, setStatusFilter] = useState<"todos" | "aberto" | "recebido" | "atrasado" | "confirmado" | "previsto">("todos");
   const pending = entries.filter((entry) => entry.status !== "recebido");
   const received = entries.filter((entry) => entry.status === "recebido");
   const confirmed = pending.filter((entry) => entry.status === "a_receber_confirmado");
   const forecast = pending.filter((entry) => entry.status === "a_receber_incerto" || entry.status === "projetado");
   const overdue = pending.filter((entry) => entry.dueDate < today);
-  const total = pending.reduce((sum, entry) => sum + entry.amount, 0);
-  const bySource = [...new Set(pending.map((entry) => entry.source || entry.title))]
+  const expectedTotal = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  const receivedTotal = received.reduce((sum, entry) => sum + entry.amount, 0);
+  const openTotal = pending.reduce((sum, entry) => sum + entry.amount, 0);
+  const collectionRate = expectedTotal > 0 ? (receivedTotal / expectedTotal) * 100 : 0;
+  const previousDate = (() => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const date = new Date(year, month - 2, 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  })();
+  const previousExpected = state.entries.filter((entry) => entry.kind === "income" && entry.dueDate.slice(0, 7) === previousDate)
+    .reduce((sum, entry) => sum + entry.amount, 0);
+  const expectedDelta = previousExpected > 0 ? ((expectedTotal - previousExpected) / previousExpected) * 100 : 0;
+  const bySource = [...new Set(entries.map((entry) => entry.source || entry.title))]
     .map((source) => {
-      const sourceEntries = pending.filter((entry) => (entry.source || entry.title) === source);
+      const sourceEntries = entries.filter((entry) => (entry.source || entry.title) === source);
+      const sourceReceived = sourceEntries.filter((entry) => entry.status === "recebido").reduce((sum, entry) => sum + entry.amount, 0);
       return {
         source,
         amount: sourceEntries.reduce((sum, entry) => sum + entry.amount, 0),
         count: sourceEntries.length,
         nextDate: [...sourceEntries].sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0]?.dueDate,
+        received: sourceReceived,
         confirmed: sourceEntries.filter((entry) => entry.status === "a_receber_confirmado").reduce((sum, entry) => sum + entry.amount, 0),
       };
     })
     .sort((a, b) => b.amount - a.amount);
+  const nextReceivables = state.entries
+    .filter((entry) => entry.kind === "income" && entry.status !== "recebido" && entry.dueDate >= today)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+    .slice(0, 6);
+  const next30Incomes = state.entries.filter((entry) => entry.kind === "income" && entry.status !== "recebido" && entry.dueDate >= today && entry.dueDate <= addDays(today, 30));
+  const next30Expenses = state.entries.filter((entry) => entry.kind === "expense" && entry.paidBy !== "father" && entry.status !== "realizado" && entry.dueDate >= today && entry.dueDate <= addDays(today, 30));
+  const next30Confirmed = next30Incomes.filter((entry) => entry.status === "a_receber_confirmado").reduce((sum, entry) => sum + entry.amount, 0);
+  const next30Expected = next30Incomes.reduce((sum, entry) => sum + entry.amount, 0);
+  const next30ExpensesTotal = next30Expenses.reduce((sum, entry) => sum + entry.amount, 0);
+  const next30ProjectedNet = next30Confirmed - next30ExpensesTotal;
+  const recurringIncome = entries.filter((entry) => entry.recurring).reduce((sum, entry) => sum + entry.amount, 0);
+  const oneOffIncome = Math.max(0, expectedTotal - recurringIncome);
+  const aging = [
+    { label: "Atrasados", value: overdue.reduce((sum, entry) => sum + entry.amount, 0), count: overdue.length },
+    { label: "Próximos 7 dias", value: pending.filter((entry) => entry.dueDate >= today && entry.dueDate <= addDays(today, 7)).reduce((sum, entry) => sum + entry.amount, 0), count: pending.filter((entry) => entry.dueDate >= today && entry.dueDate <= addDays(today, 7)).length },
+    { label: "8 a 30 dias", value: pending.filter((entry) => entry.dueDate > addDays(today, 7) && entry.dueDate <= addDays(today, 30)).reduce((sum, entry) => sum + entry.amount, 0), count: pending.filter((entry) => entry.dueDate > addDays(today, 7) && entry.dueDate <= addDays(today, 30)).length },
+  ];
+  const history = Array.from({ length: 6 }, (_, index) => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const date = new Date(year, month - 1 - (5 - index), 1);
+    const period = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    const monthEntries = state.entries.filter((entry) => entry.kind === "income" && entry.dueDate.slice(0, 7) === period);
+    return {
+      month: monthLabel(period),
+      expected: monthEntries.reduce((sum, entry) => sum + entry.amount, 0),
+      received: monthEntries.filter((entry) => entry.status === "recebido").reduce((sum, entry) => sum + entry.amount, 0),
+    };
+  });
+  const topSourceShare = expectedTotal > 0 && bySource[0] ? (bySource[0].amount / expectedTotal) * 100 : 0;
+  const alerts = [
+    overdue.length > 0 ? { tone: "danger", title: "Existem recebimentos atrasados", description: `${brl.format(aging[0].value)} em ${overdue.length} lançamento(s) precisam de acompanhamento.` } : null,
+    topSourceShare > 60 ? { tone: "warning", title: "Alta concentração de renda", description: `${bySource[0].source} representa ${topSourceShare.toFixed(0)}% do esperado no período.` } : null,
+    forecast.reduce((sum, entry) => sum + entry.amount, 0) > confirmed.reduce((sum, entry) => sum + entry.amount, 0) && pending.length > 0 ? { tone: "info", title: "A maior parte ainda é previsão", description: "Use apenas os valores confirmados para decisões imediatas de caixa." } : null,
+    expectedDelta < -10 ? { tone: "warning", title: "Queda contra o mês anterior", description: `O total esperado caiu ${Math.abs(expectedDelta).toFixed(0)}% contra ${monthLabel(previousDate)}.` } : null,
+    next30ProjectedNet < 0 ? { tone: "danger", title: "Entradas confirmadas não cobrem os próximos 30 dias", description: `Faltam ${brl.format(Math.abs(next30ProjectedNet))} considerando apenas recebimentos confirmados.` } : null,
+  ].filter(Boolean) as Array<{ tone: "danger" | "warning" | "info"; title: string; description: string }>;
+  const filteredEntries = entries.filter((entry) => {
+    if (statusFilter === "todos") return true;
+    if (statusFilter === "aberto") return entry.status !== "recebido";
+    if (statusFilter === "recebido") return entry.status === "recebido";
+    if (statusFilter === "atrasado") return entry.status !== "recebido" && entry.dueDate < today;
+    if (statusFilter === "confirmado") return entry.status === "a_receber_confirmado";
+    return entry.status === "a_receber_incerto" || entry.status === "projetado";
+  });
   return (
     <>
       <section className="decision-hero flex-col" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "16px", padding: "28px 32px", marginBottom: "24px" }}>
-        <span className="eyebrow"><HandCoins size={16} /> Origens do dinheiro</span>
-        <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto ainda deve entrar?</h2>
-        <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(total)}</strong>
+        <span className="eyebrow"><HandCoins size={16} /> Fluxo de recebimentos</span>
+        <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto estava previsto entrar em {monthLabel(selectedPeriod)}?</h2>
+        <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(expectedTotal)}</strong>
         <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>
-          {pending.length} recebimentos em aberto, vindos de {bySource.length} {bySource.length === 1 ? "origem" : "origens"}. Neste período, {brl.format(received.reduce((sum, entry) => sum + entry.amount, 0))} já foram recebidos.
+          {brl.format(receivedTotal)} já entrou, {brl.format(openTotal)} continua em aberto, distribuído entre {bySource.length} {bySource.length === 1 ? "origem" : "origens"}.
         </p>
       </section>
 
-      <section className="stat-grid stat-grid-three">
+      <section className="stat-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
+        <StatCard title="Esperado" value={brl.format(expectedTotal)} subtitle={`${entries.length} lançamentos no período`} icon={HandCoins} tooltip="Soma de todos os recebimentos previstos para o período." />
+        <StatCard title="Recebido" value={brl.format(receivedTotal)} subtitle={`${received.length} entradas realizadas`} icon={Check} tone="positive" tooltip="Valores marcados como efetivamente recebidos." />
+        <StatCard title="Em aberto" value={brl.format(openTotal)} subtitle={`${pending.length} recebimentos pendentes`} icon={BellRing} tone={openTotal > 0 ? "warning" : "default"} tooltip="Valores esperados que ainda não foram recebidos." />
+        <StatCard title="Taxa realizada" value={`${collectionRate.toFixed(0)}%`} subtitle={`${expectedDelta > 0 ? "+" : ""}${expectedDelta.toFixed(0)}% esperado vs. mês anterior`} icon={Gauge} tooltip="Percentual do valor esperado no período que já foi recebido." />
         <StatCard
           title="Confirmado"
           value={brl.format(confirmed.reduce((sum, entry) => sum + entry.amount, 0))}
@@ -1327,9 +1409,23 @@ function Receivables({ entries, settleEntry, removeEntry, onEdit, today, onAddEn
           tooltip="Recebimentos cuja data de vencimento é anterior a hoje e que ainda não foram marcados como recebidos."
         />
       </section>
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "1.4fr 1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Leitura do período</span><h3>{collectionRate >= 80 ? "A maior parte das entradas já foi realizada." : "Ainda há dependência de entradas futuras."}</h3></div><TrendingUp size={20} /></div>
+          <div style={{ padding: "16px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "12px" }}>
+            <div className="metric-box"><small>Contra {monthLabel(previousDate)}</small><strong style={{ color: expectedDelta < -10 ? "var(--danger)" : expectedDelta > 10 ? "var(--success)" : "var(--text)" }}>{expectedDelta > 0 ? "+" : ""}{expectedDelta.toFixed(0)}%</strong></div>
+            <div className="metric-box"><small>Recebimento confirmado</small><strong>{brl.format(confirmed.reduce((sum, entry) => sum + entry.amount, 0))}</strong></div>
+            <div className="metric-box"><small>Maior origem</small><strong>{bySource[0]?.source || "—"}</strong></div>
+          </div>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Janela de recebimento</span><h3>Quando o dinheiro entra</h3></div><CalendarClock size={20} /></div>
+          <div className="rank-list">{aging.map((item) => <div key={item.label}><span>{item.label} <small style={{ color: "var(--muted)" }}>({item.count})</small></span><strong>{brl.format(item.value)}</strong></div>)}</div>
+        </article>
+      </section>
       <section className="dashboard-grid dashboard-grid-primary">
         <article className="panel">
-          <div className="panel-heading"><div><span>Origem dos valores em aberto</span><h3>De quem o dinheiro vem</h3></div><span className="soft-badge">{bySource.length} {bySource.length === 1 ? "origem" : "origens"}</span></div>
+          <div className="panel-heading"><div><span>Origem dos valores</span><h3>De quem o dinheiro vem</h3></div><span className="soft-badge">{bySource.length} {bySource.length === 1 ? "origem" : "origens"}</span></div>
           {bySource.length === 0
             ? <EmptyState title="Nenhum valor aguardando entrada" description="Adicione um recebimento para acompanhar sua origem e previsão." action={{ label: "Adicionar entrada", onClick: onAddEntry }} />
             : <div className="source-breakdown">
@@ -1341,9 +1437,9 @@ function Receivables({ entries, settleEntry, removeEntry, onEdit, today, onAddEn
                     </div>
                     <div className="source-breakdown-value">
                       <strong>{brl.format(item.amount)}</strong>
-                      <small>{item.amount > 0 ? ((item.confirmed / item.amount) * 100).toFixed(0) : 0}% confirmado</small>
+                      <small>{item.amount > 0 ? ((item.received / item.amount) * 100).toFixed(0) : 0}% recebido</small>
                     </div>
-                    <div className="source-share"><i style={{ width: `${total > 0 ? (item.amount / total) * 100 : 0}%` }} /></div>
+                    <div className="source-share"><i style={{ width: `${expectedTotal > 0 ? (item.amount / expectedTotal) * 100 : 0}%` }} /></div>
                   </div>
                 ))}
               </div>}
@@ -1351,77 +1447,208 @@ function Receivables({ entries, settleEntry, removeEntry, onEdit, today, onAddEn
         <article className="panel">
           <div className="panel-heading"><div><span>Confiança da entrada</span><h3>Confirmado x previsto</h3></div><ShieldCheck size={20} /></div>
           <div className="status-composition">
-            <div><span>Confirmado</span><strong>{brl.format(confirmed.reduce((sum, entry) => sum + entry.amount, 0))}</strong><i><b style={{ width: `${total > 0 ? (confirmed.reduce((sum, entry) => sum + entry.amount, 0) / total) * 100 : 0}%` }} /></i></div>
-            <div><span>Previsto ou incerto</span><strong>{brl.format(forecast.reduce((sum, entry) => sum + entry.amount, 0))}</strong><i><b className="muted-fill" style={{ width: `${total > 0 ? (forecast.reduce((sum, entry) => sum + entry.amount, 0) / total) * 100 : 0}%` }} /></i></div>
+            <div><span>Recebido</span><strong>{brl.format(receivedTotal)}</strong><i><b style={{ width: `${expectedTotal > 0 ? (receivedTotal / expectedTotal) * 100 : 0}%` }} /></i></div>
+            <div><span>Confirmado e em aberto</span><strong>{brl.format(confirmed.reduce((sum, entry) => sum + entry.amount, 0))}</strong><i><b className="muted-fill" style={{ width: `${expectedTotal > 0 ? (confirmed.reduce((sum, entry) => sum + entry.amount, 0) / expectedTotal) * 100 : 0}%` }} /></i></div>
+            <div><span>Previsto ou incerto</span><strong>{brl.format(forecast.reduce((sum, entry) => sum + entry.amount, 0))}</strong><i><b className="muted-fill" style={{ width: `${expectedTotal > 0 ? (forecast.reduce((sum, entry) => sum + entry.amount, 0) / expectedTotal) * 100 : 0}%` }} /></i></div>
           </div>
-          <p className="panel-explainer">Use os valores confirmados para decisões de curto prazo. Os previstos ajudam no planejamento, mas ainda podem mudar.</p>
+          <p className="panel-explainer">Recebido é caixa realizado; confirmado é entrada esperada com alta confiança; previsto ainda pode mudar.</p>
+        </article>
+      </section>
+      <section className="dashboard-grid dashboard-grid-primary" style={{ marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Histórico</span><h3>Esperado x recebido</h3></div><span className="soft-badge">6 meses</span></div>
+          <div className="chart-wrap chart-large" style={{ height: "260px" }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={history} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
+                <CartesianGrid stroke="#2a2d31" vertical={false} />
+                <XAxis dataKey="month" stroke="#8c9199" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
+                <YAxis stroke="#8c9199" tickLine={false} axisLine={false} tickFormatter={(value) => `R$${value}`} tick={{ fontSize: 11 }} />
+                <Tooltip content={<ChartTooltip />} />
+                <Line type="monotone" dataKey="expected" name="Esperado" stroke="#ff9a44" strokeWidth={2.5} dot={false} />
+                <Line type="monotone" dataKey="received" name="Recebido" stroke="#22c55e" strokeWidth={2.5} dot={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Próximas entradas</span><h3>Calendário de caixa</h3></div><CalendarClock size={20} /></div>
+          {nextReceivables.length === 0 ? <EmptyState title="Nenhuma entrada futura" description="Adicione um recebimento para projetar o caixa." action={{ label: "Adicionar entrada", onClick: onAddEntry }} /> : <div className="rank-list">{nextReceivables.map((entry) => <div key={entry.id}><span><strong>{entry.source || entry.title}</strong><small style={{ display: "block", color: "var(--muted)", marginTop: "2px" }}>{formatDate(entry.dueDate)} · {statusLabel(entry, today)}</small></span><strong>{brl.format(entry.amount)}</strong></div>)}</div>}
         </article>
       </section>
       <section className="dashboard-grid" style={{ gridTemplateColumns: "1fr", marginTop: "24px" }}>
         <article className="panel">
-          <div className="panel-heading"><div><span>Calendário de recebimentos</span><h3>Quem paga, quanto e quando</h3></div><span className="soft-badge">Somente valores cadastrados</span></div>
-          {entries.length === 0
+          <div className="panel-heading"><div><span>Alertas</span><h3>O que merece atenção</h3></div><BellRing size={20} /></div>
+          {alerts.length === 0 ? <EmptyState title="Nenhum alerta relevante" description="As entradas do período estão dentro dos padrões identificados." /> : <div className="quality-issues spending-alerts">{alerts.map((alert) => <div key={alert.title} className={`spending-alert-${alert.tone}`}><span>{alert.tone === "danger" ? "!" : alert.tone === "warning" ? "~" : "i"}</span><p><strong>{alert.title}</strong><br />{alert.description}</p></div>)}</div>}
+        </article>
+      </section>
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "1.4fr 1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Impacto no caixa</span><h3>Os próximos 30 dias fecham positivos?</h3></div><WalletCards size={20} /></div>
+          <div style={{ padding: "16px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px" }}>
+            <div className="metric-box"><small>Entradas confirmadas</small><strong>{brl.format(next30Confirmed)}</strong></div>
+            <div className="metric-box"><small>Entradas esperadas</small><strong>{brl.format(next30Expected)}</strong></div>
+            <div className="metric-box"><small>Despesas previstas</small><strong>{brl.format(next30ExpensesTotal)}</strong></div>
+            <div className="metric-box"><small>Saldo projetado</small><strong style={{ color: next30ProjectedNet >= 0 ? "var(--success)" : "var(--danger)" }}>{brl.format(next30ProjectedNet)}</strong></div>
+          </div>
+          <p className="panel-explainer">O saldo usa apenas entradas confirmadas para medir segurança. Entradas previstas aparecem separadas para não superestimar o caixa.</p>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Natureza da renda</span><h3>Recorrente x eventual</h3></div><RotateCcw size={20} /></div>
+          <div className="rank-list">
+            <div><span>Recorrente</span><strong>{brl.format(recurringIncome)}</strong></div>
+            <div><span>Eventual</span><strong>{brl.format(oneOffIncome)}</strong></div>
+            <div><span>Dependência recorrente</span><strong>{expectedTotal > 0 ? `${((recurringIncome / expectedTotal) * 100).toFixed(0)}%` : "0%"}</strong></div>
+          </div>
+          <p className="panel-explainer">Renda recorrente tende a ser mais previsível; renda eventual deve ser tratada com mais cautela no planejamento.</p>
+        </article>
+      </section>
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Detalhamento</span><h3>Quem paga, quanto e quando</h3></div><div className="receivable-filter" role="group" aria-label="Filtrar recebimentos">{(["todos", "aberto", "recebido", "atrasado", "confirmado", "previsto"] as const).map((filter) => <button key={filter} type="button" className={statusFilter === filter ? "active" : ""} onClick={() => setStatusFilter(filter)}>{filter === "todos" ? "Todos" : filter === "aberto" ? "Em aberto" : filter === "recebido" ? "Recebidos" : filter === "atrasado" ? "Atrasados" : filter === "confirmado" ? "Confirmados" : "Previstos"}</button>)}</div></div>
+          {filteredEntries.length === 0
             ? <EmptyState title="Nenhum recebimento registrado neste período" description="Adicione entradas para acompanhar o que está por vir." action={{ label: "Adicionar entrada", onClick: onAddEntry }} />
-            : <EntryTable entries={[...entries].sort((a, b) => a.dueDate.localeCompare(b.dueDate))} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={onEdit} today={today} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} />}
+            : <EntryTable entries={[...filteredEntries].sort((a, b) => a.dueDate.localeCompare(b.dueDate))} settleEntry={settleEntry} removeEntry={removeEntry} onEdit={onEdit} today={today} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} />}
         </article>
       </section>
     </>
   );
 }
 
-function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<{ month: string; value: number }>; state: FinanceState; selectedPeriod: string }) {
+function getStateCards(state: FinanceState): Card[] {
+  if (state.cards) return state.cards;
+  const names = new Set<string>();
+  state.invoices?.forEach((invoice) => names.add(invoice.cardId));
+  state.entries
+    .filter((entry) => entry.account && (entry.invoiceMonth || entry.installment || entry.transactionType === "invoice_payment"))
+    .forEach((entry) => names.add(entry.account!));
+  return Array.from(names).map((name, index) => ({
+    id: `legacy-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    name,
+    closingDay: 1,
+    dueDay: name.toLowerCase() === "unicred" ? 11 : 10,
+    color: index % 2 === 0 ? "#7c3aed" : "#0891b2",
+    status: "active" as const,
+  }));
+}
+
+function cardMatchesEntry(entry: FinanceEntry, card: Card): boolean {
+  return entry.cardId === card.id || entry.account?.toLowerCase() === card.name.toLowerCase();
+}
+
+function getCardsPeriod(state: FinanceState, selectedPeriod: string): string {
+  const availablePeriods = new Set<string>();
+  state.invoices?.forEach((invoice) => availablePeriods.add(invoice.referenceMonth));
+  state.entries.forEach((entry) => {
+    if (entry.invoiceMonth && entry.account) availablePeriods.add(entry.invoiceMonth);
+  });
+
+  if (availablePeriods.has(selectedPeriod)) return selectedPeriod;
+  return Array.from(availablePeriods).sort().at(-1) || selectedPeriod;
+}
+
+function CardsPage({ commitments, state, setState, selectedPeriod }: {
+  commitments: Array<{ month: string; value: number }>;
+  state: FinanceState;
+  setState: React.Dispatch<React.SetStateAction<FinanceState>>;
+  selectedPeriod: string;
+}) {
   const [showFutureBreakdown, setShowFutureBreakdown] = useState(false);
+  const [editingCard, setEditingCard] = useState<Card | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+  const cards = getStateCards(state);
+  const activeCards = cards.filter((card) => card.status === "active");
+  const cardsPeriod = getCardsPeriod(state, selectedPeriod);
+  const cardViews = activeCards.map((card) => ({
+    card,
+    invoice: buildInvoiceView(state, card.name, cardsPeriod, card.id),
+    payment: state.entries.find(
+      (entry) =>
+        entry.transactionType === "invoice_payment" &&
+        (entry.account?.toLowerCase() === card.name.toLowerCase() ||
+          entry.title.toLowerCase().includes(card.name.toLowerCase()))
+    ),
+  }));
   const installments = state.entries
     .filter((entry) => entry.kind === "expense" && entry.installment && entry.status !== "realizado")
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const remaining = installments.reduce((sum, entry) => sum + entry.amount, 0);
-  const [selectedYear, selectedMonth] = selectedPeriod.split("-").map(Number);
+  const [selectedYear, selectedMonth] = cardsPeriod.split("-").map(Number);
   const nextMonthDate = new Date(selectedYear, selectedMonth, 1);
   const nextMonthPeriod = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, "0")}`;
   const nextMonthCommitted = state.entries
     .filter((entry) => entry.kind === "expense" && entry.paidBy !== "father" && entry.status !== "realizado" && (entry.invoiceMonth || entry.dueDate.slice(0, 7)) === nextMonthPeriod)
     .reduce((sum, entry) => sum + entry.amount, 0);
 
-  const unicredView = buildInvoiceView(state, "Unicred", selectedPeriod);
-  const nubankView = buildInvoiceView(state, "Nubank", selectedPeriod);
+  const cardsOpen = cardViews.reduce((sum, item) => sum + item.invoice.identifiedSubtotal, 0);
+  const importedCount = cardViews.filter((item) => item.invoice.entries.length > 0).length;
 
-  const unicredPayment = state.entries.find((e) => e.transactionType === "invoice_payment" && e.account?.toLowerCase() === "unicred");
-  const nubankPayment = state.entries.find((e) => e.transactionType === "invoice_payment" && e.account?.toLowerCase() === "nubank");
+  function saveCard(card: Card) {
+    setState((current) => {
+      const currentCards = getStateCards(current);
+      const exists = currentCards.some((item) => item.id === card.id);
+      return {
+        ...current,
+        cards: exists
+          ? currentCards.map((item) => item.id === card.id ? card : item)
+          : [...currentCards, card],
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    setCardModalOpen(false);
+    setEditingCard(null);
+  }
 
-  const cardsOpen = unicredView.identifiedSubtotal + nubankView.identifiedSubtotal;
-
-  const importedCount = Number(unicredView.entries.length > 0) + Number(nubankView.entries.length > 0);
-
-  const unicredStatusLabel = unicredView.status === "paid" ? "Paga" : unicredView.status === "closed" ? "Fechada" : unicredView.status === "partial" ? "Parcial" : "Aberta";
-  const nubankStatusLabel = nubankView.status === "paid" ? "Paga" : nubankView.status === "closed" ? "Fechada" : nubankView.status === "partial" ? "Parcial" : "Aberta";
+  function removeCard(card: Card) {
+    const linkedEntries = state.entries.filter((entry) => entry.account?.toLowerCase() === card.name.toLowerCase()).length;
+    const message = linkedEntries
+      ? `Remover ${card.name}? ${linkedEntries} lançamento(s) histórico(s) continuarão preservados.`
+      : `Remover o cartão ${card.name}?`;
+    if (!window.confirm(message)) return;
+    setState((current) => ({
+      ...current,
+      cards: getStateCards(current).filter((item) => item.id !== card.id),
+      updatedAt: new Date().toISOString(),
+    }));
+  }
 
   return (
     <>
       <section className="decision-hero flex-col" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "16px", padding: "28px 32px" }}>
-        <span className="eyebrow"><CreditCard size={16} /> Compromissos atuais e futuros</span>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: "16px", flexWrap: "wrap" }}>
+          <span className="eyebrow"><CreditCard size={16} /> Compromissos atuais e futuros</span>
+          <button className="primary-button compact" onClick={() => { setEditingCard(null); setCardModalOpen(true); }}><Plus size={16} />Adicionar cartão</button>
+        </div>
         <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center", flexWrap: "wrap", gap: "20px" }}>
           <div style={{ flex: 1, minWidth: "280px" }}>
-            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto está identificado nas faturas de {monthLabel(selectedPeriod)}?</h2>
+            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto está identificado nas faturas de {monthLabel(cardsPeriod)}?</h2>
             <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(cardsOpen)}</strong>
             <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>
-              Subtotal identificado nos prints — {monthLabel(selectedPeriod)}.
-              {unicredView.officialTotal ? ` Unicred total oficial: ${brl.format(unicredView.officialTotal)}.` : " Unicred: total oficial aguardando documento."}
-              {nubankView.officialTotal ? ` Nubank total oficial: ${brl.format(nubankView.officialTotal)}.` : " Nubank: total oficial aguardando documento."}
+              Subtotal identificado em {activeCards.length} cartão(ões) ativo(s) — {monthLabel(cardsPeriod)}.
             </p>
-            {unicredPayment && (
-              <p style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
-                Pagamento Unicred recebido: {brl.format(unicredPayment.amount)} (não contabilizado como gasto)
+            {cardViews.filter((item) => item.payment).map(({ card, payment }) => (
+              <p key={card.id} style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
+                Pagamento {card.name} recebido: {brl.format(payment!.amount)} (não contabilizado como gasto)
               </p>
-            )}
-            {nubankPayment && (
-              <p style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
-                Pagamento Nubank recebido: {brl.format(nubankPayment.amount)} (não contabilizado como gasto)
-              </p>
-            )}
+            ))}
           </div>
           <div className="card-stack" style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-            <div className="credit-card nubank" style={{ padding: "8px 16px", borderRadius: "var(--r-md)", background: "#1a1324", border: "1px solid rgba(130,76,246,0.2)" }}><small style={{ color: "rgba(130,76,246,0.8)", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>Nubank</small><strong style={{ display: "block", fontSize: "16px", margin: "2px 0" }}>{brl.format(nubankView.identifiedSubtotal)}</strong><span style={{ fontSize: "10px", color: "var(--muted)" }}>{nubankStatusLabel} · {nubankView.entries.length} lançamentos{nubankView.officialTotal ? ` · oficial ${brl.format(nubankView.officialTotal)}` : ""}</span></div>
-            <div className="credit-card unicred" style={{ padding: "8px 16px", borderRadius: "var(--r-md)", background: "#0c181a", border: "1px solid rgba(0,180,216,0.2)" }}><small style={{ color: "rgba(0,180,216,0.8)", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>Unicred</small><strong style={{ display: "block", fontSize: "16px", margin: "2px 0" }}>{brl.format(unicredView.identifiedSubtotal)}</strong><span style={{ fontSize: "10px", color: "var(--muted)" }}>{unicredStatusLabel} · {unicredView.entries.length} lançamentos{unicredView.officialTotal ? ` · oficial ${brl.format(unicredView.officialTotal)}` : ""}</span></div>
+            {cardViews.map(({ card, invoice }) => {
+              const statusLabel = invoice.status === "paid" ? "Paga" : invoice.status === "closed" ? "Fechada" : invoice.status === "partial" ? "Parcial" : "Aberta";
+              return (
+                <div className="credit-card" key={card.id} style={{ padding: "12px 16px", minWidth: "210px", borderRadius: "var(--r-md)", background: `${card.color || "#7c3aed"}18`, border: `1px solid ${card.color || "#7c3aed"}55` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
+                    <small style={{ color: card.color || "#a78bfa", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>{card.name}{card.lastFour ? ` •••• ${card.lastFour}` : ""}</small>
+                    <span style={{ display: "flex", gap: "4px" }}>
+                      <button className="icon-button" aria-label={`Editar ${card.name}`} onClick={() => { setEditingCard(card); setCardModalOpen(true); }}><Pencil size={13}/></button>
+                      <button className="icon-button danger-icon" aria-label={`Remover ${card.name}`} onClick={() => removeCard(card)}><Trash2 size={13}/></button>
+                    </span>
+                  </div>
+                  <strong style={{ display: "block", fontSize: "17px", margin: "5px 0" }}>{brl.format(invoice.identifiedSubtotal)}</strong>
+                  <span style={{ fontSize: "10px", color: "var(--muted)" }}>{statusLabel} · {invoice.entries.length} lançamentos{invoice.officialTotal ? ` · oficial ${brl.format(invoice.officialTotal)}` : ""}</span>
+                </div>
+              );
+            })}
+            {activeCards.length === 0 && <EmptyState title="Nenhum cartão cadastrado" description="Adicione seu primeiro cartão para acompanhar faturas e limites." />}
           </div>
         </div>
       </section>
@@ -1445,11 +1672,11 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
         />
         <StatCard
           title="Cartões identificados"
-          value={`${importedCount} de 2`}
-          subtitle={unicredView.identifiedSubtotal > 0 && nubankView.identifiedSubtotal > 0 ? "Unicred e Nubank encontrados" : "há cartão sem lançamentos"}
+          value={`${importedCount} de ${activeCards.length}`}
+          subtitle={activeCards.length > 0 && importedCount === activeCards.length ? "todos possuem lançamentos" : "há cartão sem lançamentos"}
           icon={FileSpreadsheet}
-          tone={importedCount < 2 ? "warning" : "positive"}
-          tooltip="Faturas do Nubank e Unicred com lançamentos identificados no sistema."
+          tone={importedCount < activeCards.length ? "warning" : "positive"}
+          tooltip="Cartões cadastrados com lançamentos identificados no sistema."
         />
       </section>
       <section className="dashboard-grid dashboard-grid-primary">
@@ -1464,6 +1691,15 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
             : <div className="compact-list">{installments.slice(0, 10).map((entry) => <div key={entry.id}><span><strong>{entry.title}</strong><small>{formatDate(entry.dueDate)} · {entry.installment} · {entry.account || "Conta não informada"}</small></span><b>{brl.format(entry.amount)}</b></div>)}</div>}
         </article>
       </section>
+
+      {cardModalOpen && (
+        <CardModal
+          card={editingCard}
+          accounts={state.accounts}
+          onClose={() => { setCardModalOpen(false); setEditingCard(null); }}
+          onSave={saveCard}
+        />
+      )}
 
       {showFutureBreakdown && (
         <div className="modal-backdrop" style={{ zIndex: 1000 }} onClick={() => setShowFutureBreakdown(false)}>
@@ -1505,8 +1741,56 @@ function CardsPage({ commitments, state, selectedPeriod }: { commitments: Array<
   );
 }
 
-function SpendingPage({ entries, settleEntry, removeEntry, onEdit, today, updateEntry, setHistoryModalEntry, state, selectedPeriod }: {
-  entries: FinanceEntry[];
+function CardModal({ card, accounts, onClose, onSave }: {
+  card: Card | null;
+  accounts: FinanceState["accounts"];
+  onClose: () => void;
+  onSave: (card: Card) => void;
+}) {
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const lastFour = String(form.get("lastFour") || "").replace(/\D/g, "").slice(-4);
+    const creditLimitValue = String(form.get("creditLimit") || "").replace(",", ".");
+    onSave({
+      id: card?.id || `card-${crypto.randomUUID()}`,
+      name: sanitizeString(String(form.get("name") || "")).slice(0, 60),
+      brand: String(form.get("brand") || "other") as Card["brand"],
+      lastFour: lastFour || undefined,
+      closingDay: Math.min(31, Math.max(1, Number(form.get("closingDay") || 1))),
+      dueDay: Math.min(31, Math.max(1, Number(form.get("dueDay") || 10))),
+      creditLimit: creditLimitValue ? Math.max(0, Number(creditLimitValue)) : undefined,
+      paymentAccountId: String(form.get("paymentAccountId") || "") || undefined,
+      color: String(form.get("color") || "#7c3aed"),
+      status: String(form.get("status") || "active") as Card["status"],
+    });
+  }
+
+  return (
+    <div className="modal-backdrop" style={{ zIndex: 1100 }} onClick={onClose}>
+      <div className="modal-content" style={{ maxWidth: "560px", width: "92%", padding: "24px" }} onClick={(event) => event.stopPropagation()}>
+        <div className="panel-heading">
+          <div><span>Cartão</span><h3>{card ? "Editar cartão" : "Adicionar cartão"}</h3></div>
+          <button className="icon-button" aria-label="Fechar" onClick={onClose}><X size={18}/></button>
+        </div>
+        <form onSubmit={submit} className="card-form-grid">
+          <label className="form-field card-form-wide"><span>Nome do cartão</span><input name="name" required maxLength={60} defaultValue={card?.name || ""} placeholder="Ex.: Nubank" /></label>
+          <label className="form-field"><span>Bandeira</span><select name="brand" defaultValue={card?.brand || "other"}><option value="mastercard">Mastercard</option><option value="visa">Visa</option><option value="elo">Elo</option><option value="amex">American Express</option><option value="other">Outra</option></select></label>
+          <label className="form-field"><span>Últimos 4 dígitos</span><input name="lastFour" inputMode="numeric" pattern="\d{4}" maxLength={4} defaultValue={card?.lastFour || ""} placeholder="1234" /></label>
+          <label className="form-field"><span>Dia do fechamento</span><input name="closingDay" type="number" min={1} max={31} required defaultValue={card?.closingDay || 1} /></label>
+          <label className="form-field"><span>Dia do vencimento</span><input name="dueDay" type="number" min={1} max={31} required defaultValue={card?.dueDay || 10} /></label>
+          <label className="form-field"><span>Limite</span><input name="creditLimit" type="number" min={0} step="0.01" defaultValue={card?.creditLimit ?? ""} placeholder="0,00" /></label>
+          <label className="form-field"><span>Conta de pagamento</span><select name="paymentAccountId" defaultValue={card?.paymentAccountId || ""}><option value="">Não vinculada</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+          <label className="form-field"><span>Cor</span><input name="color" type="color" defaultValue={card?.color || "#7c3aed"} /></label>
+          <label className="form-field"><span>Status</span><select name="status" defaultValue={card?.status || "active"}><option value="active">Ativo</option><option value="inactive">Inativo</option></select></label>
+          <div className="card-form-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancelar</button><button type="submit" className="primary-button"><Save size={16}/>{card ? "Salvar alterações" : "Adicionar cartão"}</button></div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SpendingPage({ settleEntry, removeEntry, onEdit, today, updateEntry, setHistoryModalEntry, state, setState, selectedPeriod }: {
   settleEntry: (entry: FinanceEntry) => void;
   removeEntry: (id: string) => void;
   onEdit: (entry: FinanceEntry) => void;
@@ -1514,9 +1798,10 @@ function SpendingPage({ entries, settleEntry, removeEntry, onEdit, today, update
   updateEntry?: (id: string, updated: Omit<FinanceEntry, "id">) => void;
   setHistoryModalEntry?: (entry: FinanceEntry) => void;
   state: FinanceState;
+  setState: React.Dispatch<React.SetStateAction<FinanceState>>;
   selectedPeriod: string;
 }) {
-  const [spendingViewMode, setSpendingViewMode] = useState<"financeiro" | "compra" | "fatura">("financeiro");
+  const [spendingViewMode, setSpendingViewMode] = useState<"compra" | "fatura" | "caixa">("compra");
 
   const filteredEntries = useMemo(() => {
     if (spendingViewMode === "compra") {
@@ -1530,13 +1815,11 @@ function SpendingPage({ entries, settleEntry, removeEntry, onEdit, today, update
       return state.entries.filter((e) => {
         if (e.kind !== "expense") return false;
         const invMonth = e.invoiceMonth || e.dueDate.slice(0, 7);
-        const cardFilter = e.account?.toLowerCase() === "unicred" || e.account?.toLowerCase() === "nubank";
-        if (cardFilter) return invMonth === selectedPeriod;
-        return isEntryInPeriod(e, selectedPeriod);
+        return invMonth === selectedPeriod;
       });
     }
-    return entries;
-  }, [spendingViewMode, state.entries, entries, selectedPeriod]);
+    return state.entries.filter((e) => e.kind === "expense" && e.dueDate.slice(0, 7) === selectedPeriod);
+  }, [spendingViewMode, state.entries, selectedPeriod]);
 
   const ownEntries = filteredEntries.filter((entry) => entry.paidBy !== "father");
   const thirdPartyEntries = filteredEntries.filter((entry) => entry.paidBy === "father");
@@ -1545,34 +1828,107 @@ function SpendingPage({ entries, settleEntry, removeEntry, onEdit, today, update
   const pendingTotal = ownEntries.filter((entry) => entry.status !== "realizado").reduce((sum, entry) => sum + entry.amount, 0);
   const paidByFather = thirdPartyEntries.reduce((sum, entry) => sum + entry.amount, 0);
   const sorted = [...spendingByCategory(ownEntries)].sort((a, b) => b.value - a.value);
+  const recurringTotal = ownEntries.filter((entry) => entry.recurring).reduce((sum, entry) => sum + entry.amount, 0);
+  const installmentTotal = ownEntries.filter((entry) => Boolean(entry.installment)).reduce((sum, entry) => sum + entry.amount, 0);
+  const commitmentTotal = ownEntries.filter((entry) => entry.recurring || entry.installment).reduce((sum, entry) => sum + entry.amount, 0);
+  const previousPeriod = (() => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const previous = new Date(year, month - 2, 1);
+    return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
+  })();
+  const matchesView = (entry: FinanceEntry, period: string) => {
+    if (entry.kind !== "expense") return false;
+    if (spendingViewMode === "compra") return (entry.purchaseDate || entry.dueDate).slice(0, 7) === period;
+    if (spendingViewMode === "fatura") return (entry.invoiceMonth || entry.dueDate.slice(0, 7)) === period;
+    return entry.dueDate.slice(0, 7) === period;
+  };
+  const previousTotal = state.entries.filter((entry) => matchesView(entry, previousPeriod) && entry.paidBy !== "father")
+    .reduce((sum, entry) => sum + entry.amount, 0);
+  const delta = previousTotal > 0 ? ((total - previousTotal) / previousTotal) * 100 : 0;
+  const daysInPeriod = new Date(Number(selectedPeriod.slice(0, 4)), Number(selectedPeriod.slice(5, 7)), 0).getDate();
+  const currentDay = selectedPeriod === today.slice(0, 7) ? Math.max(1, Number(today.slice(8, 10))) : daysInPeriod;
+  const dailyAverage = total / currentDay;
+  const history = Array.from({ length: 6 }, (_, index) => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const date = new Date(year, month - 1 - (5 - index), 1);
+    const period = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    const value = state.entries.filter((entry) => matchesView(entry, period) && entry.paidBy !== "father")
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    return { month: monthLabel(period), value };
+  });
+  const historicalAverage = history.slice(0, -1).reduce((sum, row) => sum + row.value, 0) / Math.max(history.length - 1, 1);
+  const futureCommitments = Array.from({ length: 3 }, (_, index) => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const date = new Date(year, month - 1 + index, 1);
+    const period = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    const value = state.entries.filter((entry) => matchesView(entry, period) && entry.paidBy !== "father")
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    return { month: monthLabel(period), value };
+  });
   const byAccount = [...new Set(ownEntries.map((entry) => entry.account || "Sem conta informada"))]
     .map((account) => ({ account, amount: ownEntries.filter((entry) => (entry.account || "Sem conta informada") === account).reduce((sum, entry) => sum + entry.amount, 0) }))
     .sort((a, b) => b.amount - a.amount);
   const maxVal = sorted[0]?.value ?? 1;
-
-  const viewLabel = spendingViewMode === "compra" ? "por data da compra" : spendingViewMode === "fatura" ? "por fatura" : "por mês financeiro";
+  const viewLabel = spendingViewMode === "compra" ? "pela data da compra" : spendingViewMode === "fatura" ? "pelo mês da fatura" : "pelo impacto no caixa";
+  const modeDescription = spendingViewMode === "compra"
+    ? "Mostra o comportamento de consumo: compras feitas no período, mesmo que sejam pagas em uma fatura futura."
+    : spendingViewMode === "fatura"
+      ? "Mostra o compromisso financeiro: valores agrupados pelo mês da fatura ou vencimento."
+      : "Mostra o caixa: despesas com vencimento dentro do período selecionado."
+  const topCategory = sorted[0];
+  const insight = total === 0
+    ? "Não há despesas neste recorte. Tente trocar a visão para compra, fatura ou caixa."
+    : delta > 10
+      ? `Seus gastos subiram ${delta.toFixed(0)}% contra ${monthLabel(previousPeriod)}.`
+      : delta < -10
+        ? `Seus gastos caíram ${Math.abs(delta).toFixed(0)}% contra ${monthLabel(previousPeriod)}.`
+        : `Seus gastos estão próximos da média de ${monthLabel(previousPeriod)}.`;
+  const referencePeriods = Array.from({ length: 3 }, (_, index) => {
+    const [year, month] = selectedPeriod.split("-").map(Number);
+    const date = new Date(year, month - 2 - index, 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const categoryReference = (category: string) => {
+    const values = referencePeriods.map((period) => state.entries
+      .filter((entry) => matchesView(entry, period) && entry.paidBy !== "father" && entry.category === category)
+      .reduce((sum, entry) => sum + entry.amount, 0));
+    return values.reduce((sum, value) => sum + value, 0) / Math.max(values.length, 1);
+  };
+  const categoryAnalysis = sorted.map((item) => {
+    const reference = categoryReference(item.name);
+    const budget = state.budgets?.[item.name] ?? 0;
+    const comparison = budget > 0 ? budget : reference;
+    const variation = comparison > 0 ? ((item.value - comparison) / comparison) * 100 : 0;
+    return { ...item, reference, budget, comparison, variation };
+  });
+  const estimatedTotal = ownEntries.filter((entry) => entry.dataQuality === "estimado").reduce((sum, entry) => sum + entry.amount, 0);
+  const alerts = [
+    delta > 10 ? { tone: "danger", title: "Gasto acima do mês anterior", description: `${brl.format(total - previousTotal)} a mais que ${monthLabel(previousPeriod)}.` } : null,
+    topCategory && categoryAnalysis[0]?.variation > 20 ? { tone: "warning", title: `${topCategory.name} acima do limite`, description: `${Math.round(categoryAnalysis[0].variation)}% acima de ${categoryAnalysis[0].budget > 0 ? "seu orçamento" : "sua média histórica"}.` } : null,
+    pendingTotal > total * 0.7 && total > 0 ? { tone: "warning", title: "Grande parte ainda está em aberto", description: `${brl.format(pendingTotal)} ainda precisa ser pago ou conciliado.` } : null,
+    estimatedTotal > 0 ? { tone: "info", title: "Parte dos dados é estimada", description: `${brl.format(estimatedTotal)} depende de confirmação de data ou valor.` } : null,
+  ].filter(Boolean) as Array<{ tone: "danger" | "warning" | "info"; title: string; description: string }>;
 
   return (
     <>
       <section className="decision-hero flex-col" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "16px", padding: "28px 32px", marginBottom: "24px" }}>
-        <span className="eyebrow"><ReceiptText size={16} /> Destinos do dinheiro</span>
+        <span className="eyebrow"><ReceiptText size={16} /> Análise de gastos</span>
         <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
           <div style={{ flex: 1, minWidth: "280px" }}>
-            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto saiu ou está comprometido {viewLabel}?</h2>
+            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto foi gasto {viewLabel}?</h2>
             <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(total)}</strong>
-            <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>
-              {spendingViewMode === "compra" ? "Compras feitas neste mês, independentemente da fatura em que serão pagas." : spendingViewMode === "fatura" ? "Despesas agrupadas pelo ciclo da fatura ou vencimento da conta." : "Despesas que afetam o seu caixa no período selecionado; valores pagos por terceiros aparecem separados."}
-            </p>
+            <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>{modeDescription}</p>
           </div>
           <div className="type-toggle" role="group" aria-label="Modo de visualização" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid var(--border)", borderRadius: "var(--r-md)", padding: "2px", height: "36px" }}>
-            <button type="button" className={spendingViewMode === "financeiro" ? "active" : ""} onClick={() => setSpendingViewMode("financeiro")} style={{ height: "30px", fontSize: "11px" }}>Mês financeiro</button>
             <button type="button" className={spendingViewMode === "compra" ? "active" : ""} onClick={() => setSpendingViewMode("compra")} style={{ height: "30px", fontSize: "11px" }}>Data da compra</button>
             <button type="button" className={spendingViewMode === "fatura" ? "active" : ""} onClick={() => setSpendingViewMode("fatura")} style={{ height: "30px", fontSize: "11px" }}>Fatura</button>
+            <button type="button" className={spendingViewMode === "caixa" ? "active" : ""} onClick={() => setSpendingViewMode("caixa")} style={{ height: "30px", fontSize: "11px" }}>Caixa</button>
           </div>
         </div>
       </section>
 
-      <section className="stat-grid stat-grid-three">
+      <section className="stat-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
+        <StatCard title="Total gasto" value={brl.format(total)} subtitle={`${ownEntries.length} lançamentos`} icon={ReceiptText} tooltip="Total das despesas próprias no recorte selecionado." />
         <StatCard
           title="Já pago"
           value={brl.format(paidTotal)}
@@ -1595,6 +1951,74 @@ function SpendingPage({ entries, settleEntry, removeEntry, onEdit, today, update
           icon={ShieldCheck}
           tooltip="Despesas de custo de vida custeadas pelo seu pai (sem impacto no seu caixa)."
         />
+        <StatCard title="Média por dia" value={brl.format(dailyAverage)} subtitle={`${currentDay} dias considerados`} icon={CalendarClock} tooltip="Total gasto dividido pelos dias corridos do período." />
+        <StatCard title="Parcelado/recorrente" value={brl.format(commitmentTotal)} subtitle="compromissos identificados" icon={RotateCcw} tooltip="Soma de despesas parceladas ou recorrentes, sem duplicar lançamentos que têm os dois marcadores." />
+      </section>
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "2fr 1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Leitura do período</span><h3>{insight}</h3></div><TrendingUp size={20} /></div>
+          <div style={{ padding: "16px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "12px" }}>
+            <div className="metric-box"><small>Contra {monthLabel(previousPeriod)}</small><strong style={{ color: delta > 10 ? "var(--danger)" : delta < -10 ? "var(--success)" : "var(--text)" }}>{delta > 0 ? "+" : ""}{delta.toFixed(0)}%</strong></div>
+            <div className="metric-box"><small>Média dos 5 meses</small><strong>{brl.format(historicalAverage)}</strong></div>
+            <div className="metric-box"><small>Maior categoria</small><strong>{topCategory?.name || "—"}</strong></div>
+          </div>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Natureza do gasto</span><h3>O que é compromisso?</h3></div><ClipboardList size={20} /></div>
+          <div className="rank-list">
+            <div><span>Recorrente</span><strong>{brl.format(recurringTotal)}</strong></div>
+            <div><span>Parcelado</span><strong>{brl.format(installmentTotal)}</strong></div>
+            <div><span>Esporádico</span><strong>{brl.format(Math.max(0, total - commitmentTotal))}</strong></div>
+          </div>
+        </article>
+      </section>
+      <section className="dashboard-grid" style={{ gridTemplateColumns: "1.4fr 1fr", marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Orçamento e referência</span><h3>Quais categorias estão pressionando?</h3></div><span className="soft-badge">limites editáveis</span></div>
+          {categoryAnalysis.length === 0 ? <EmptyState title="Sem categorias para analisar" description="Cadastre despesas para criar uma referência de comportamento." /> : (
+            <div className="hbar-list">
+              {categoryAnalysis.slice(0, 6).map((item, index) => {
+                const reference = Math.max(item.comparison, item.value, 1);
+                const over = item.comparison > 0 && item.value > item.comparison;
+                return <div className="hbar-item" key={`analysis-${item.name}`}>
+                  <div className="hbar-header"><span>{item.name}</span><div><strong>{brl.format(item.value)}</strong><span className="hbar-pct">{item.reference > 0 ? `${item.variation > 0 ? "+" : ""}${item.variation.toFixed(0)}%` : "nova"}</span></div></div>
+                  <div className="hbar-track"><div className="hbar-fill" style={{ width: `${Math.min(100, (item.value / reference) * 100)}%`, background: over ? "var(--warning)" : CHART_COLORS[index % CHART_COLORS.length] }} /></div>
+                  <div className="budget-row"><small>{item.budget > 0 ? `Orçamento: ${brl.format(item.budget)}` : item.reference > 0 ? `Referência: ${brl.format(item.reference)}` : "Sem histórico suficiente"}</small><label><span>Limite</span><input aria-label={`Orçamento de ${item.name}`} className="budget-input" type="number" min="0" step="10" placeholder="—" value={item.budget || ""} onChange={(event) => { const raw = event.target.value; setState((previous) => { const budgets = { ...(previous.budgets ?? {}) }; if (raw === "") delete budgets[item.name]; else budgets[item.name] = Math.max(0, Number(raw)); return { ...previous, budgets }; }); }} /></label></div>
+                </div>;
+              })}
+            </div>
+          )}
+          <p className="panel-explainer">Defina um limite para substituir a média histórica. Deixe em branco para voltar a usar a referência dos três meses anteriores.</p>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Alertas</span><h3>O que merece atenção</h3></div><BellRing size={20} /></div>
+          {alerts.length === 0 ? <EmptyState title="Nenhum alerta relevante" description="O período está dentro dos padrões identificados até agora." /> : (
+            <div className="quality-issues spending-alerts">
+              {alerts.map((alert) => <div key={alert.title} className={`spending-alert-${alert.tone}`}><span>{alert.tone === "danger" ? "!" : alert.tone === "warning" ? "~" : "i"}</span><p><strong>{alert.title}</strong><br />{alert.description}</p></div>)}
+            </div>
+          )}
+        </article>
+      </section>
+      <section className="dashboard-grid dashboard-grid-primary" style={{ marginTop: "24px" }}>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Histórico</span><h3>Evolução dos gastos</h3></div><span className="soft-badge">6 meses</span></div>
+          <div className="chart-wrap chart-large" style={{ height: "260px" }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={history} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
+                <CartesianGrid stroke="#2a2d31" vertical={false} />
+                <XAxis dataKey="month" stroke="#8c9199" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
+                <YAxis stroke="#8c9199" tickLine={false} axisLine={false} tickFormatter={(value) => `R$${value}`} tick={{ fontSize: 11 }} />
+                <Tooltip content={<ChartTooltip />} />
+                <Line type="monotone" dataKey="value" name="Gastos" stroke="#ff7a18" strokeWidth={3} dot={{ r: 3, fill: "#ff7a18" }} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </article>
+        <article className="panel">
+          <div className="panel-heading"><div><span>Próximos períodos</span><h3>Comprometimento</h3></div><CalendarClock size={20} /></div>
+          <div className="rank-list">{futureCommitments.map((item) => <div key={item.month}><span>{item.month}</span><strong>{brl.format(item.value)}</strong></div>)}</div>
+          <p className="panel-explainer">Inclui lançamentos identificados para a visão selecionada. Use “Fatura” para analisar compromissos de cartão.</p>
+        </article>
       </section>
       <section className="dashboard-grid dashboard-grid-primary">
         <article className="panel">
@@ -1724,37 +2148,6 @@ function GoalPage({ state, summary, goalGap, cashflow, setState, today }: { stat
               </div>
             ))}
           </div>
-        </article>
-      </section>
-    </>
-  );
-}
-
-function ImportPage({ uploadedFiles, importPreview, setImportPreview, handleFile, confirmImport, today }: {
-  uploadedFiles: string[];
-  importPreview: Array<Partial<FinanceEntry>>;
-  setImportPreview: React.Dispatch<React.SetStateAction<Array<Partial<FinanceEntry>>>>;
-  handleFile: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
-  confirmImport: () => void;
-  today: string;
-}) {
-  return (
-    <>
-      <section className="decision-hero compact-hero">
-        <div><span className="eyebrow"><Upload size={16} /> Entrada de dados</span><h2>Importe o arquivo, revise os lançamentos e só então confirme.</h2><p>CSV é lido diretamente nesta versão. PDFs e prints são armazenados apenas na sessão para conferência manual; a extração automática será a próxima camada.</p></div>
-        <label className="upload-button"><Upload size={22} /><span>Selecionar arquivos</span><small>CSV, PDF, PNG ou JPG</small><input type="file" multiple accept=".csv,.pdf,.png,.jpg,.jpeg" onChange={handleFile} /></label>
-      </section>
-      <section className="dashboard-grid dashboard-grid-primary">
-        <article className="panel">
-          <div className="panel-heading"><div><span>Pré-visualização</span><h3>Revise antes de importar</h3></div>{importPreview.length > 0 && <button className="primary-button compact" onClick={confirmImport}><Check size={16} />Confirmar {importPreview.length}</button>}</div>
-          {importPreview.length ? (
-            <div className="import-table-wrap"><table className="data-table"><thead><tr><th>Descrição</th><th>Data</th><th>Tipo</th><th>Categoria</th><th>Valor</th><th /></tr></thead><tbody>{importPreview.map((entry, index) => <tr key={index}><td><input value={entry.title ?? ""} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, title: event.target.value } : row))} /></td><td><input type="date" value={normalizeImportedDate(entry.dueDate ?? today, today)} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, dueDate: event.target.value } : row))} /></td><td><select value={entry.kind ?? "expense"} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, kind: event.target.value as FinanceEntry["kind"] } : row))}><option value="expense">Despesa</option><option value="income">Entrada</option></select></td><td><input value={entry.category ?? "Outros"} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, category: event.target.value } : row))} /></td><td><input type="number" step="0.01" value={entry.amount ?? 0} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, amount: Number(event.target.value) } : row))} /></td><td><button className="icon-button danger-icon" onClick={() => setImportPreview((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={16} /></button></td></tr>)}</tbody></table></div>
-          ) : <EmptyState title="Nenhum CSV em revisão" description="Envie um CSV com colunas como data, descrição, valor, tipo e categoria." />}
-        </article>
-        <article className="panel">
-          <div className="panel-heading"><div><span>Arquivos enviados</span><h3>Sessão atual</h3></div><FileSpreadsheet size={20} /></div>
-          {uploadedFiles.length ? <div className="file-list">{uploadedFiles.map((file, index) => <div key={`${file}-${index}`}><FileSpreadsheet size={17}/><span>{file}</span></div>)}</div> : <EmptyState title="Nenhum arquivo" description="Os nomes dos arquivos enviados aparecerão aqui." />}
-          <div className="privacy-note"><ShieldCheck size={18}/><div><strong>Privacidade da V1</strong><span>Os dados ficam no armazenamento local deste navegador. Não há envio para um servidor.</span></div></div>
         </article>
       </section>
     </>
