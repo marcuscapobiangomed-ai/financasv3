@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import dynamic from "next/dynamic";
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowDownRight,
@@ -45,15 +45,15 @@ import {
   X,
 } from "lucide-react";
 import { initialFinanceState } from "@/lib/seed";
-import { brl, commitmentsByMonth, formatDate, getSummary, monthSeries, parseCsv, spendingByCategory, isEntryInPeriod, monthLabel, getSafeToSpend, getRecommendations, getGoalScenarios, getFinancialHealth } from "@/lib/finance";
+import { brl, commitmentsByMonth, formatDate, getSummary, monthSeries, spendingByCategory, isEntryInPeriod, monthLabel, getSafeToSpend, getRecommendations, getGoalScenarios, getFinancialHealth } from "@/lib/finance";
 import { buildInvoiceView } from "@/lib/invoice";
 import type { FinanceEntry, FinanceState, ViewKey, DataQuality, EntryStatus, InstallmentEditScope } from "@/lib/types";
 import type { Recommendation } from "@/lib/finance";
 import { PanelSkeleton, StatCardSkeleton, TableSkeleton, HeroSkeleton } from "@/components/skeleton";
 import { logger, type LogCategory, type LogLevel } from "@/lib/logger";
-import { validateFile, sanitizeString, checkRateLimit, RATE_LIMIT } from "@/lib/security";
+import { sanitizeString, checkRateLimit, RATE_LIMIT } from "@/lib/security";
 import { exportCSV, exportJSON, exportFullBackup, createBackup, loadBackupList, restoreFromBackup, importFromJSON, type BackupMeta } from "@/lib/backup";
-import { saveFormDraft, loadFormDraft, clearFormDraft, saveImportChunk, loadImportChunk, clearImportChunk, isOnline, getConnectionStatus, type ConnectionStatus } from "@/lib/fault-tolerance";
+import { saveFormDraft, loadFormDraft, clearFormDraft, loadImportChunk, clearImportChunk, isOnline, getConnectionStatus, type ConnectionStatus } from "@/lib/fault-tolerance";
 import { analytics } from "@/lib/analytics";
 import { getMonthClose, saveChecklist, closeMonth, reopenMonth, type MonthClose } from "@/lib/closing";
 import { recordAudit, getAuditTrail, getAuditStats, getAllAuditEntries, type AuditEntry } from "@/lib/audit";
@@ -67,6 +67,7 @@ import { AllEntries } from "@/components/AllEntries";
 import { financeCommandService } from "@/lib/storage/finance-command-service";
 import { CalculationMemoryModal } from "@/components/CalculationMemoryModal";
 import { CalculationAudit } from "@/components/CalculationAudit";
+import { ImportWorkspace } from "@/components/ImportWorkspace";
 import { supabase } from "@/lib/supabase";
 import { SupabaseFinanceRepository } from "@/lib/storage/supabase-repository";
 import { LocalStorageRepository } from "@/lib/storage/local-storage-repository";
@@ -228,7 +229,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [importPreview, setImportPreview] = useState<Array<Partial<FinanceEntry>>>([]);
-  const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState("");
   const [todayStr, setTodayStr] = useState("2026-07-19");
   const [editingEntry, setEditingEntry] = useState<FinanceEntry | null>(null);
@@ -485,7 +485,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
     if (!window.confirm("Restaurar todos os dados iniciais? As alterações feitas neste navegador serão apagadas.")) return;
     setState(initialFinanceState);
     setImportPreview([]);
-    setUploadedFiles([]);
   }
 
   function settleEntry(entry: FinanceEntry) {
@@ -559,29 +558,6 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
     }
   }
 
-  async function handleFile(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...(event.target.files ?? [])];
-    if (!files.length) return;
-    if (!checkRateLimit("import", RATE_LIMIT.maxImportsPerMinute)) {
-      pushToast("Muitas importações em sequência. Aguarde um minuto.", "danger");
-      return;
-    }
-    for (const file of files) {
-      const validation = validateFile(file);
-      if (!validation.valid) { pushToast(validation.error!, "danger"); continue; }
-    }
-    setUploadedFiles((current) => [...files.map((file) => file.name), ...current]);
-    const csv = files.find((file) => file.name.toLowerCase().endsWith(".csv"));
-    if (csv) {
-      const text = await csv.text();
-      const preview = parseCsv(text);
-      setImportPreview(preview);
-      saveImportChunk(preview);
-      logger.info("import", "CSV parsed for review", { rows: preview.length, file: csv.name });
-    }
-    event.target.value = "";
-  }
-
   function confirmImport() {
     if (!checkRateLimit("import_confirm", RATE_LIMIT.maxImportsPerMinute)) {
       pushToast("Aguarde um momento antes de confirmar outra importação.", "danger");
@@ -599,10 +575,17 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
         account: sanitizeString(entry.account ?? "Importado"),
         paidBy: entry.paidBy ?? "me",
         source: entry.source ? sanitizeString(entry.source) : undefined,
-        note: "Importado via CSV; revisar contra a fonte",
-        dataQuality: "completo" as DataQuality,
-        isOfficial: true,
-        origin: "csv" as const,
+        note: entry.note || "Importado de arquivo; revisar contra a fonte",
+        purchaseDate: entry.purchaseDate,
+        invoiceMonth: entry.invoiceMonth,
+        invoiceId: entry.invoiceId,
+        transactionType: entry.transactionType,
+        installment: entry.installment,
+        installmentNumber: entry.installmentNumber,
+        installmentTotal: entry.installmentTotal,
+        dataQuality: entry.dataQuality ?? "parcial" as DataQuality,
+        isOfficial: entry.isOfficial ?? true,
+        origin: entry.origin ?? "csv",
       };
     });
     if (entries.length > RATE_LIMIT.maxEntriesPerImport) {
@@ -767,13 +750,12 @@ function ToastContainer({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: st
           {view === "spending" && <SpendingPage settleEntry={settleEntry} removeEntry={removeEntry} onEdit={setEditingEntry} today={todayStr} updateEntry={updateEntry} setHistoryModalEntry={setHistoryModalEntry} state={state} setState={setState} selectedPeriod={selectedPeriod} />}
           {view === "goal" && <GoalPage state={state} summary={summary} goalGap={goalGap} cashflow={cashflow} setState={setState} today={todayStr} />}
           {view === "imports" && (
-            <ImportPage
-              uploadedFiles={uploadedFiles}
+            <ImportWorkspace
               importPreview={importPreview}
               setImportPreview={setImportPreview}
-              handleFile={handleFile}
               confirmImport={confirmImport}
               today={todayStr}
+              onToast={pushToast}
             />
           )}
           {view === "tools" && <ToolsPage state={state} setState={setState} pushToast={pushToast} onRestoreModal={() => setRestoreModalOpen(true)} />}
@@ -2026,37 +2008,6 @@ function GoalPage({ state, summary, goalGap, cashflow, setState, today }: { stat
               </div>
             ))}
           </div>
-        </article>
-      </section>
-    </>
-  );
-}
-
-function ImportPage({ uploadedFiles, importPreview, setImportPreview, handleFile, confirmImport, today }: {
-  uploadedFiles: string[];
-  importPreview: Array<Partial<FinanceEntry>>;
-  setImportPreview: React.Dispatch<React.SetStateAction<Array<Partial<FinanceEntry>>>>;
-  handleFile: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
-  confirmImport: () => void;
-  today: string;
-}) {
-  return (
-    <>
-      <section className="decision-hero compact-hero">
-        <div><span className="eyebrow"><Upload size={16} /> Entrada de dados</span><h2>Importe o arquivo, revise os lançamentos e só então confirme.</h2><p>CSV é lido diretamente nesta versão. PDFs e prints são armazenados apenas na sessão para conferência manual; a extração automática será a próxima camada.</p></div>
-        <label className="upload-button"><Upload size={22} /><span>Selecionar arquivos</span><small>CSV, PDF, PNG ou JPG</small><input type="file" multiple accept=".csv,.pdf,.png,.jpg,.jpeg" onChange={handleFile} /></label>
-      </section>
-      <section className="dashboard-grid dashboard-grid-primary">
-        <article className="panel">
-          <div className="panel-heading"><div><span>Pré-visualização</span><h3>Revise antes de importar</h3></div>{importPreview.length > 0 && <button className="primary-button compact" onClick={confirmImport}><Check size={16} />Confirmar {importPreview.length}</button>}</div>
-          {importPreview.length ? (
-            <div className="import-table-wrap"><table className="data-table"><thead><tr><th>Descrição</th><th>Data</th><th>Tipo</th><th>Categoria</th><th>Valor</th><th /></tr></thead><tbody>{importPreview.map((entry, index) => <tr key={index}><td><input value={entry.title ?? ""} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, title: event.target.value } : row))} /></td><td><input type="date" value={normalizeImportedDate(entry.dueDate ?? today, today)} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, dueDate: event.target.value } : row))} /></td><td><select value={entry.kind ?? "expense"} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, kind: event.target.value as FinanceEntry["kind"] } : row))}><option value="expense">Despesa</option><option value="income">Entrada</option></select></td><td><input value={entry.category ?? "Outros"} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, category: event.target.value } : row))} /></td><td><input type="number" step="0.01" value={entry.amount ?? 0} onChange={(event) => setImportPreview((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, amount: Number(event.target.value) } : row))} /></td><td><button className="icon-button danger-icon" onClick={() => setImportPreview((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={16} /></button></td></tr>)}</tbody></table></div>
-          ) : <EmptyState title="Nenhum CSV em revisão" description="Envie um CSV com colunas como data, descrição, valor, tipo e categoria." />}
-        </article>
-        <article className="panel">
-          <div className="panel-heading"><div><span>Arquivos enviados</span><h3>Sessão atual</h3></div><FileSpreadsheet size={20} /></div>
-          {uploadedFiles.length ? <div className="file-list">{uploadedFiles.map((file, index) => <div key={`${file}-${index}`}><FileSpreadsheet size={17}/><span>{file}</span></div>)}</div> : <EmptyState title="Nenhum arquivo" description="Os nomes dos arquivos enviados aparecerão aqui." />}
-          <div className="privacy-note"><ShieldCheck size={18}/><div><strong>Privacidade da V1</strong><span>Os dados ficam no armazenamento local deste navegador. Não há envio para um servidor.</span></div></div>
         </article>
       </section>
     </>
