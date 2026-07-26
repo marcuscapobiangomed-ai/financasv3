@@ -3,12 +3,13 @@ import type { FinanceState, FinanceEntry, InvoiceView, DataQuality } from "./typ
 export function buildInvoiceView(
   state: FinanceState,
   card: string,
-  month: string
+  month: string,
+  cardRefId?: string
 ): InvoiceView {
   const cardName = card;
   const entries = state.entries.filter(
     (e) =>
-      e.account?.toLowerCase() === cardName.toLowerCase() &&
+      (e.cardId === cardRefId || e.account?.toLowerCase() === cardName.toLowerCase()) &&
       e.invoiceMonth === month &&
       e.transactionType !== "invoice_payment"
   );
@@ -16,7 +17,9 @@ export function buildInvoiceView(
   const identifiedSubtotal = entries.reduce((sum, e) => sum + e.amount, 0);
 
   const persistedInvoice = state.invoices?.find(
-    (inv) => inv.cardId.toLowerCase() === cardName.toLowerCase() && inv.referenceMonth === month
+    (inv) =>
+      (inv.cardRefId === cardRefId || inv.cardId.toLowerCase() === cardName.toLowerCase()) &&
+      inv.referenceMonth === month
   );
 
   const officialTotal = persistedInvoice?.officialTotal;

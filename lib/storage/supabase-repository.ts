@@ -62,6 +62,7 @@ export class SupabaseFinanceRepository implements FinanceRepository {
     const invoices: Invoice[] = (invoicesData || []).map((i: any) => ({
       id: i.id,
       cardId: i.card_id,
+      cardRefId: i.card_ref_id || undefined,
       referenceMonth: i.reference_month,
       closingDate: i.closing_date || "",
       dueDate: i.due_date || "",
@@ -89,6 +90,7 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       status: t.status as any,
       category: t.category,
       account: t.account_id || undefined,
+      cardId: t.card_id || undefined,
       paidBy: t.paid_by as "me" | "father",
       origin: t.origin as any,
       dataQuality: t.data_quality as any,
@@ -207,7 +209,8 @@ export class SupabaseFinanceRepository implements FinanceRepository {
       const { error: invErr } = await supabase.from("invoices").upsert(
         state.invoices.map((i) => ({
           id: i.id,
-          card_id: i.cardId,
+        card_id: i.cardId,
+          card_ref_id: i.cardRefId || null,
           user_id: this.userId,
           reference_month: i.referenceMonth,
           closing_date: i.closingDate || null,
@@ -237,6 +240,7 @@ export class SupabaseFinanceRepository implements FinanceRepository {
         status: e.status,
         category: e.category,
         account_id: e.account || null,
+        card_id: e.cardId || null,
         paid_by: e.paidBy,
         origin: e.origin,
         data_quality: e.dataQuality || "high",

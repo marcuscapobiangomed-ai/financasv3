@@ -60,6 +60,8 @@ export type FinanceEntry = {
   category: string;
   source?: string;
   account?: string;
+  /** Stable card reference when the entry came from a credit-card invoice. */
+  cardId?: string;
   paidBy?: PaidBy;
   recurring?: boolean;
   installment?: string;
@@ -81,6 +83,8 @@ export type FinanceEntry = {
 export type Invoice = {
   id: string;
   cardId: string;
+  /** Stable card entity reference; cardId remains the display name for legacy data. */
+  cardRefId?: string;
   referenceMonth: string;
   closingDate: string;
   dueDate: string;

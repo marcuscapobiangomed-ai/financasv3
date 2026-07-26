@@ -1531,6 +1531,21 @@ function getStateCards(state: FinanceState): Card[] {
   }));
 }
 
+function cardMatchesEntry(entry: FinanceEntry, card: Card): boolean {
+  return entry.cardId === card.id || entry.account?.toLowerCase() === card.name.toLowerCase();
+}
+
+function getCardsPeriod(state: FinanceState, selectedPeriod: string): string {
+  const availablePeriods = new Set<string>();
+  state.invoices?.forEach((invoice) => availablePeriods.add(invoice.referenceMonth));
+  state.entries.forEach((entry) => {
+    if (entry.invoiceMonth && entry.account) availablePeriods.add(entry.invoiceMonth);
+  });
+
+  if (availablePeriods.has(selectedPeriod)) return selectedPeriod;
+  return Array.from(availablePeriods).sort().at(-1) || selectedPeriod;
+}
+
 function CardsPage({ commitments, state, setState, selectedPeriod }: {
   commitments: Array<{ month: string; value: number }>;
   state: FinanceState;
@@ -1542,9 +1557,10 @@ function CardsPage({ commitments, state, setState, selectedPeriod }: {
   const [cardModalOpen, setCardModalOpen] = useState(false);
   const cards = getStateCards(state);
   const activeCards = cards.filter((card) => card.status === "active");
+  const cardsPeriod = getCardsPeriod(state, selectedPeriod);
   const cardViews = activeCards.map((card) => ({
     card,
-    invoice: buildInvoiceView(state, card.name, selectedPeriod),
+    invoice: buildInvoiceView(state, card.name, cardsPeriod, card.id),
     payment: state.entries.find(
       (entry) =>
         entry.transactionType === "invoice_payment" &&
@@ -1556,7 +1572,7 @@ function CardsPage({ commitments, state, setState, selectedPeriod }: {
     .filter((entry) => entry.kind === "expense" && entry.installment && entry.status !== "realizado")
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const remaining = installments.reduce((sum, entry) => sum + entry.amount, 0);
-  const [selectedYear, selectedMonth] = selectedPeriod.split("-").map(Number);
+  const [selectedYear, selectedMonth] = cardsPeriod.split("-").map(Number);
   const nextMonthDate = new Date(selectedYear, selectedMonth, 1);
   const nextMonthPeriod = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, "0")}`;
   const nextMonthCommitted = state.entries
@@ -1604,10 +1620,10 @@ function CardsPage({ commitments, state, setState, selectedPeriod }: {
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center", flexWrap: "wrap", gap: "20px" }}>
           <div style={{ flex: 1, minWidth: "280px" }}>
-            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto está identificado nas faturas de {monthLabel(selectedPeriod)}?</h2>
+            <h2 style={{ fontSize: "14px", fontWeight: 600, color: "var(--muted-2)", margin: 0 }}>Quanto está identificado nas faturas de {monthLabel(cardsPeriod)}?</h2>
             <strong style={{ fontSize: "38px", fontWeight: 800, color: "var(--text)", display: "block", margin: "6px 0", letterSpacing: "-0.02em" }}>{brl.format(cardsOpen)}</strong>
             <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: "1.4" }}>
-              Subtotal identificado em {activeCards.length} cartão(ões) ativo(s) — {monthLabel(selectedPeriod)}.
+              Subtotal identificado em {activeCards.length} cartão(ões) ativo(s) — {monthLabel(cardsPeriod)}.
             </p>
             {cardViews.filter((item) => item.payment).map(({ card, payment }) => (
               <p key={card.id} style={{ fontSize: "12px", color: "var(--warning)", margin: "4px 0 0 0" }}>
